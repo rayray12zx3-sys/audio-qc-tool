@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check audio-analysis.js && node --check app.js",
+    "lint": "node --check server.js && node --check audio-analysis.js && node --check app.js",
     "serve": "python -m http.server 8123 --bind 127.0.0.1",
     "smoke:manual": "node scripts/preview-smoke-urls.mjs",
     "test:report": "node scripts/report-self-test.mjs",
@@ -13,5 +17,8 @@
   },
   "devDependencies": {
     "@playwright/test": "1.55.0"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
   }
 }
