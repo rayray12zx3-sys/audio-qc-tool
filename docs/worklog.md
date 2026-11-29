@@ -4,6 +4,14 @@ Compact record of project iterations. Keep entries factual and short.
 
 ## 2026-11-30
 
+### Pin CI runner to ubuntu-24.04 and confirm Verify CI pass
+
+- Type: `CI`, `documentation`
+- Files: `.github/workflows/verify.yml`, `TASK_STATE.md`, `PROJECT_PROGRESS.md`, `docs/worklog.md`
+- Completed: Pushed `f59134b` and `0310067` to `origin/main`. Observed `Verify #37` (`46284090389`) pass `npm ci`, `test:report`, and `test:dsp` but fail at `npx playwright install` because `ubuntu-latest` moved to `ubuntu26.04-x64`, which Playwright `1.55.0` does not support. Pinned `.github/workflows/verify.yml` to `ubuntu-24.04` (`ea3d720`) without changing dependency versions, pushed to `origin/main`, and synced handoff/progress docs.
+- Verification: GitHub Actions `Verify #38` (`46284266057`, commit `ea3d720`) passed in 1m53s across `npm ci`, `test:report`, `test:dsp`, `npx playwright install --with-deps chromium firefox webkit`, `test:e2e`, and `test:smoke:browsers`. `git diff --check` passed.
+- Risk: CI runner is pinned to `ubuntu-24.04`; evaluate upgrading Playwright in a separate task before switching back to `ubuntu-latest`. Human listening and real non-Chromium codec decoding remain unverified.
+
 ### Remove Express server and sync smoke/progress state
 
 - Type: `build`, `documentation`

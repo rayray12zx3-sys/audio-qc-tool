@@ -2,7 +2,7 @@
 
 這是本專案跨對話的持續狀態檔。新對話應先讀本檔，再以目前檔案與 Git 狀態核對；若兩者不一致，以實際狀態為準並修正本檔。
 
-最後更新：2026-11-30（移除誤引入的 Express server 與 Bun lockfile，恢復純靜態架構，並同步 error-voice／error-bgm 跨瀏覽器 smoke 與實測狀態）
+最後更新：2026-11-30（固定 CI runner 為 ubuntu-24.04，完成推播與 Verify #38 全綠驗證）
 
 ## 目前目標
 
@@ -10,7 +10,7 @@
 - 正式支援環境改為 PC／桌面瀏覽器；手機僅維持基本可開啟，不列入必要驗收。
 - 維持純靜態 HTML／CSS／classic JS 架構與 Python／Playwright 本機靜態驗證流程，不引入後端 server 或額外 runtime dependency。
 - 已補齊 Firefox / WebKit 輕量桌面 smoke coverage（含 `error-voice`／`error-bgm`），同時維持既有 Chromium 完整 E2E 與 DSP／report 驗證。
-- `origin/main` 目前包含 `v0.3.2`（`ce5b22c`）、CI runtime maintenance（`810424b`／`1f918fc`）、`error-voice`／`error-bgm` smoke（`dd16e59`、`31dcfe6`）、Project Progress view（`47b57ca`）與曾誤引入的 `4e71ec7`；本機 `main` 已新增靜態修正 commit `f59134b` 與本交接文件更新（尚未 push）。
+- `main`／`origin/main` 已包含 `v0.3.2`（`ce5b22c`）、CI runtime maintenance（`810424b`／`1f918fc`）、`error-voice`／`error-bgm` smoke（`dd16e59`、`31dcfe6`）、Project Progress view（`47b57ca`）、靜態修正（`f59134b`）、狀態同步（`0310067`）與固定 `ubuntu-24.04` runner（`ea3d720`），並已通過 GitHub Actions `Verify #38`。
 - 音訊判斷維持 `estimated`、`heuristic`、`suggested`、`starting point` 定位，不宣稱為標準級 QC 或取代人工聆聽。
 - 公開 repo 已補強 secrets／local configuration ignore 規則與憑證／個資提交規範；repository-local Git author 改用 GitHub noreply email。
 
@@ -37,24 +37,23 @@
 | `tests/desktop-smoke.spec.mjs`、`playwright.config.mjs` | Firefox / WebKit 輕量桌面 smoke coverage（含 `dd16e59` `error-voice`、`31dcfe6` `error-bgm`）與 Playwright projects |
 | `TASK_STATE.md`、`PROJECT_PROGRESS.md`、`docs/worklog.md` | 同步現況、derived progress view 與迭代紀錄 |
 | `audio-analysis.js`、`app.js`、`index.html`、`styles.css` | `v0.3.2` 純靜態前端核心（本輪未更動） |
-| `.github/workflows/verify.yml`、`README.md` | CI workflow 與專案說明（本輪未更動） |
+| `.github/workflows/verify.yml`、`README.md` | CI runner 固定 `ubuntu-24.04` 以支援 Playwright `1.55.0`（`ea3d720`）；`README.md` 本輪未更動 |
 
-正式基準分支：`main`；`origin/main` 目前仍停在 `4e71ec7`，本機 `main` 在其上已建立靜態修正 commit `f59134b` 與本交接文件同步 commit（皆尚未 push 至 `origin/main`）。Repository 已公開；GitHub Pages source 為 `main`／`(root)`，公開網址為 `https://rayray12zx3-sys.github.io/audio-qc-tool/`。
+正式基準分支：`main`；`f59134b`、`0310067` 與 `ea3d720` 均已 fast-forward push 至 `origin/main`，本狀態文件更新追加其上。Repository 已公開；GitHub Pages source 為 `main`／`(root)`，公開網址為 `https://rayray12zx3-sys.github.io/audio-qc-tool/`。
 
 ## 驗證狀態
 
 - 2026-11-30（靜態修正後）：`npm.cmd ci`、`npm.cmd run lint`（`node --check audio-analysis.js && node --check app.js`）、`npm.cmd run test:report`（`{"ok":true,"failures":[],"interaction":"passed"}`）、`npm.cmd run test:dsp`（7 fixtures 全部通過）與 `git diff --check` 通過。
-- 2026-11-30 本機 Windows Playwright 實測（已安裝 Chromium 140 / Firefox 141 / WebKit 26.0）：
-  - `file://` 直接開啟靜態資產測試於 Chromium、Firefox、WebKit 皆通過。
-  - `npm.cmd run test:e2e`（Chromium）：`file://` 通過（1/4）；`http://127.0.0.1:8123/` 的 3 項 E2E 失敗，診斷顯示本機 AdGuard 攔截 `headless_shell.exe` 的 localhost HTTP 流量並注入 `http://local.adguard.org/...` 腳本，造成 `styles.css` `net::ERR_CONNECTION_RESET`、頁面逾時或 `app.js` 未初始化（`#versionBadge` 為空、`#copyBtn` 未停用）。
-  - `npm.cmd run test:smoke:browsers`（Firefox / WebKit）：兩個 `file://` 測試通過；`firefox-smoke` localhost 測試因本機 AdGuard 攔截 `firefox.exe`（`NS_ERROR_NET_RESET` 與 `local.adguard.org` 注入）導致 `#versionBadge` 為空而失敗，`webkit-smoke` localhost 測試在最近一次併發執行時亦出現 `page.goto('/')` 30 秒逾時（合計最近一次 2/4 通過、2/4 失敗；前次曾 3/4 通過）。
-- 既有歷史／線上基準仍有效：2026-09-09 history rewrite（36 commits／17 refs 無非 `noreply` author 與憑證／私人音檔路徑）與 GitHub Pages 公開網址可載入 `v0.3.2`；先前 PR #10 與 `Verify #12` 已於 CI 通過，本次修正後之完整 `test:e2e` 與 `firefox-smoke` 尚待推上 GitHub 後由 GitHub Actions `Verify` 複核。
+- 2026-11-30 GitHub Actions `Verify #38`（run ID `46284266057`，commit `ea3d720`）已於 `ubuntu-24.04` 通過（1 分 53 秒）：`npm ci`、`npm run test:report`、`npm run test:dsp`、`npx playwright install --with-deps chromium firefox webkit`、`npm run test:e2e`（Chromium 完整 E2E）與 `npm run test:smoke:browsers`（Firefox／WebKit smoke，含 `error-voice`／`error-bgm`）全數通過。
+- 前次 `Verify #37`（run ID `46284090389`，commit `0310067`）已確認 `npm ci`、`test:report` 與 `test:dsp` 通過，但因 `ubuntu-latest` 已升級至 `ubuntu26.04-x64` 而專案鎖定的 Playwright `1.55.0` 不支援，於 `npx playwright install` 失敗；因此在 `ea3d720` 將 `.github/workflows/verify.yml` 固定為 `ubuntu-24.04` 並重測全過。
+- 2026-11-30 本機 Windows Playwright 補充實測（Chromium 140 / Firefox 141 / WebKit 26.0）：`file://` 直接開啟靜態資產於三種瀏覽器皆通過；`http://127.0.0.1:8123/` 測試受本機 AdGuard 攔截 loopback HTTP 流量（注入 `http://local.adguard.org/...`、`ERR_CONNECTION_RESET`／`NS_ERROR_NET_RESET`）與逾時干擾，未能在該主機取得全過（已由 `Verify #38` 驗證通過）。
+- 既有歷史／線上基準仍有效：2026-09-09 history rewrite（36 commits／17 refs 無非 `noreply` author 與憑證／私人音檔路徑）與 GitHub Pages 公開網址可載入 `v0.3.2`。
 - 本批仍未執行真實音檔聆聽；Firefox / WebKit 尚未驗證真實 codec upload/decode 行為。
 
 ## 下一步
 
-1. 將本機 `main` 上已驗證的兩個 commits 推上 `origin/main`，並確認 GitHub Actions `Verify` workflow（無本機防毒／過濾軟體干擾）全數通過。
-2. 由使用者對真實樣本完成人工聆聽，標記工具建議的 matched、missed、overreacted，再決定是否調整主觀門檻。
+1. 由使用者對真實樣本完成人工聆聽，標記工具建議的 matched、missed、overreacted，再決定是否調整主觀門檻。
+2. 另案升級 Playwright 以支援新 runner 後再評估回到 `ubuntu-latest`。
 3. 若要處理長檔或完整成品 QC，再另案評估 Worker、分批處理／取消及 Final Mix QC；不要與本批客觀修正綁在一起。
 
 ## 風險與限制
@@ -65,7 +64,8 @@
 - 部分格式或瀏覽器可能無法快速提供 metadata；此批選擇安全拒絕而非解碼原始大檔，使用者需改輸出代表片段。
 - mono downmix 對反相或複雜多聲道素材可能抵消頻段與噪音能量；目前會抑制相關建議，但尚未提供逐聲道頻譜，>2 聲道仍只有 caveat。
 - Chromium 仍是完整 synthetic WAV upload/decode E2E 的自動驗證瀏覽器；Firefox / WebKit 目前只做不依賴真實 codec 的輕量 desktop smoke，真實 codec/Web Audio 行為仍可能不同。
-- 本機 Windows 若啟用 AdGuard 過濾 loopback HTTP 流量，會干擾 Playwright 對 `http://127.0.0.1:8123/` 的測試（`python -m http.server` 本身對 `file://` 與乾淨瀏覽器請求可提供靜態檔）；`error-voice`／`error-bgm` 的跨瀏覽器 smoke 與 Chromium localhost E2E 在本機尚未能完成全過驗收，需由 GitHub Actions CI 複核。
+- CI runner 目前固定於 `ubuntu-24.04`；另案升級 Playwright 以支援新 runner 後再評估回到 `ubuntu-latest`。
+- 本機 Windows 若啟用 AdGuard 過濾 loopback HTTP 流量，會干擾 Playwright 對 `http://127.0.0.1:8123/` 的測試（`Verify #38` 已於潔淨 CI 環境驗證全過）。
 - 手機不再是正式支援環境，未執行本批手機版 smoke check。
 - `真實音檔/` 及私人來源檔不可提交或上傳。
 - 目前 tracked files 與 reachable rewritten history 未發現明顯 API Key、token、password、email-like content 或私人音檔路徑；原始 pre-rewrite history 僅保留在本機 reflog／暫存 backup bundle 與 mirror，這些檔案不可分享或提交。GitHub 對遠端 unreachable object／cache 的清理時間不由本 repo 控制。
