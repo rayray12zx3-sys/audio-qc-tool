@@ -2,6 +2,16 @@
 
 Compact record of project iterations. Keep entries factual and short.
 
+## 2026-11-30
+
+### Remove Express server and sync smoke/progress state
+
+- Type: `build`, `documentation`
+- Files: `package.json`, `server.js` (deleted), `bun.lock` (deleted), `TASK_STATE.md`, `PROJECT_PROGRESS.md`, `docs/worklog.md`
+- Completed: Removed `server.js` (`0.0.0.0` Express server), `bun.lock`, `express` dependency, and `dev`/`start` scripts introduced in `4e71ec7`; restored `build` and `lint` scripts in `package.json` to `node --check audio-analysis.js && node --check app.js` without modifying `package-lock.json` (`f59134b`). Synced `TASK_STATE.md` and `PROJECT_PROGRESS.md` for `dd16e59`/`31dcfe6` (`error-voice`/`error-bgm` desktop smoke coverage) and current verification state.
+- Verification: `npm.cmd ci`, `npm.cmd run lint`, `npm.cmd run test:report`, `npm.cmd run test:dsp`, and `git diff --check` passed. In local Playwright runs: `file://` asset loading passed on Chromium, Firefox, and WebKit (1/4 in `test:e2e`; 2/4 latest in `test:smoke:browsers`, with `webkit-smoke` also passing 2/2 in an earlier 3/4 run); localhost `http://127.0.0.1:8123/` checks failed locally due to host AdGuard loopback interception (`local.adguard.org` injection / `ERR_CONNECTION_RESET` / `NS_ERROR_NET_RESET` on Chromium and Firefox) and a 30s localhost `goto` timeout in the latest WebKit run.
+- Risk: Local commits are not yet pushed to `origin/main`; full localhost Chromium E2E and Firefox smoke require GitHub Actions CI re-verification after push. Real non-Chromium codec decoding and human listening remain unverified.
+
 ## 2026-09-24
 
 ### Firefox and WebKit lightweight desktop smoke coverage pilot

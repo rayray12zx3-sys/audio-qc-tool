@@ -2,14 +2,15 @@
 
 這是本專案跨對話的持續狀態檔。新對話應先讀本檔，再以目前檔案與 Git 狀態核對；若兩者不一致，以實際狀態為準並修正本檔。
 
-最後更新：2026-09-25（保留 v0.3.2 release/history/privacy context，新增 Firefox / WebKit 桌面 smoke coverage）
+最後更新：2026-11-30（移除誤引入的 Express server 與 Bun lockfile，恢復純靜態架構，並同步 error-voice／error-bgm 跨瀏覽器 smoke 與實測狀態）
 
 ## 目前目標
 
 - 維持瀏覽器端、可部署至 GitHub Pages 的 PR / AU 新手調音建議工具。
 - 正式支援環境改為 PC／桌面瀏覽器；手機僅維持基本可開啟，不列入必要驗收。
-- 已補齊 Firefox / WebKit 低風險桌面 smoke coverage，同時維持既有 Chromium 完整 E2E 與 DSP／report 驗證。
-- `main`／`origin/main` 已包含 history rewrite 後的 `v0.3.2` code commit `ce5b22c` 與 CI runtime maintenance commit `810424b`；history rewrite release tip 為 `1f918fc`，本次交接文件提交追加其上，本機工作目錄已收斂。
+- 維持純靜態 HTML／CSS／classic JS 架構與 Python／Playwright 本機靜態驗證流程，不引入後端 server 或額外 runtime dependency。
+- 已補齊 Firefox / WebKit 輕量桌面 smoke coverage（含 `error-voice`／`error-bgm`），同時維持既有 Chromium 完整 E2E 與 DSP／report 驗證。
+- `origin/main` 目前包含 `v0.3.2`（`ce5b22c`）、CI runtime maintenance（`810424b`／`1f918fc`）、`error-voice`／`error-bgm` smoke（`dd16e59`、`31dcfe6`）、Project Progress view（`47b57ca`）與曾誤引入的 `4e71ec7`；本機 `main` 已新增靜態修正 commit `f59134b` 與本交接文件更新（尚未 push）。
 - 音訊判斷維持 `estimated`、`heuristic`、`suggested`、`starting point` 定位，不宣稱為標準級 QC 或取代人工聆聽。
 - 公開 repo 已補強 secrets／local configuration ignore 規則與憑證／個資提交規範；repository-local Git author 改用 GitHub noreply email。
 
@@ -24,40 +25,37 @@
 - 效果鏈可作用節點改為真正的 `<button>`，檔名進入 `innerHTML` 前會 escape，長檔名可換行且不會擠壓「重新選擇」按鈕；文字對比亦已提高。
 - 頁首 badge、package metadata、複製報告與 E2E 期望值已同步為 `v0.3.2 · 更新 2026-08-19`。
 - 原有每軌 run token、共用 loading count、128 MiB／300 秒 metadata preflight、classic script 靜態架構與 `file://` 相容性均保留。
-- 已新增 Firefox / WebKit 輕量桌面 smoke coverage（`tests/desktop-smoke.spec.mjs`），驗證不依賴真實 codec 差異的核心靜態與 preview 行為；完整合成 WAV upload/decode 仍由 Chromium E2E 驗證。
+- Firefox / WebKit 輕量桌面 smoke coverage（`tests/desktop-smoke.spec.mjs`）已擴充至 `?preview=loading`、`?preview=error-voice`（`dd16e59`）、`?preview=error-bgm`（`31dcfe6`）、`?preview=both` 與直接 `file://` 載入，驗證核心版面、錯誤提示、無水平溢位與零 console/page errors；完整合成 WAV upload/decode 仍由 Chromium E2E 驗證。
+- 已移除 commit `4e71ec7` 誤引入的 `server.js`（Express, `0.0.0.0`）、`bun.lock` 與 `package.json` 的 `express` dependency／`dev`／`start` scripts，並將 `build`／`lint` 恢復為 `node --check audio-analysis.js && node --check app.js`（`f59134b`）：主因是該後端 server 與純靜態／GitHub Pages／不預設後端原則衝突、與既有 `npm run serve`（`python -m http.server 8123 --bind 127.0.0.1`）重複，且 `package-lock.json` 未包含 `express` 會導致 CI `npm ci` 失敗；移除後已恢復與 `package-lock.json` 一致。
 - 尚未完成人工聆聽，因此 Noise、Dynamics、EQ、DeEsser、Stereo Width 與 Ducking 的主觀門檻未調整；Worker／取消與 Final Mix QC 也未納入本批。
 
 ## 本批變更範圍
 
 | 檔案 | 用途 |
 | --- | --- |
-| `audio-analysis.js`、`tests/dsp-self-test.mjs` | DSP 邊界、正規化、反相寬度與 deterministic regression |
-| `app.js`、`scripts/report-self-test.mjs` | 建議邏輯、單位／文案、負相關保護、Ducking 與整合回歸 |
-| `index.html`、`styles.css`、`tests/app.spec.mjs` | accessibility、安全輸出、桌面版面與 Chromium E2E |
-| `package.json`、`package-lock.json`、`README.md`、`docs/` | `0.3.2` 版本、可攜性說明與交接 |
-| `tests/desktop-smoke.spec.mjs`、`playwright.config.mjs` | Firefox / WebKit 輕量桌面 smoke coverage 與 Playwright projects |
-| `.github/workflows/verify.yml`、`package.json` | CI 安裝 Chromium / Firefox / WebKit，保留 Chromium full E2E 並新增跨瀏覽器 smoke command |
+| `package.json`、`package-lock.json` | 維持純靜態與 Playwright devDependency 一致；移除 `express`／`dev`／`start`，恢復 `build`／`lint` 並刪除 `server.js`、`bun.lock`（`f59134b`） |
+| `tests/desktop-smoke.spec.mjs`、`playwright.config.mjs` | Firefox / WebKit 輕量桌面 smoke coverage（含 `dd16e59` `error-voice`、`31dcfe6` `error-bgm`）與 Playwright projects |
+| `TASK_STATE.md`、`PROJECT_PROGRESS.md`、`docs/worklog.md` | 同步現況、derived progress view 與迭代紀錄 |
+| `audio-analysis.js`、`app.js`、`index.html`、`styles.css` | `v0.3.2` 純靜態前端核心（本輪未更動） |
+| `.github/workflows/verify.yml`、`README.md` | CI workflow 與專案說明（本輪未更動） |
 
-正式基準分支：`main`；history rewrite 後的 `v0.3.2` code commit `ce5b22c`、CI runtime maintenance commit `810424b` 與 release tip `1f918fc` 已推送至 `origin/main`，交接文件變更追加於其上。Repository 已公開；GitHub Pages source 為 `main`／`(root)`，公開網址為 `https://rayray12zx3-sys.github.io/audio-qc-tool/`。
+正式基準分支：`main`；`origin/main` 目前仍停在 `4e71ec7`，本機 `main` 在其上已建立靜態修正 commit `f59134b` 與本交接文件同步 commit（皆尚未 push 至 `origin/main`）。Repository 已公開；GitHub Pages source 為 `main`／`(root)`，公開網址為 `https://rayray12zx3-sys.github.io/audio-qc-tool/`。
 
 ## 驗證狀態
 
-- 2026-09-09 `node --check audio-analysis.js`、`node --check app.js`、report self-test、DSP self-test 與 `git diff --check` 通過。
-- DSP self-test 涵蓋同相／反相寬度、零長度有限值、399.98 ms／400 ms loudness 連續、Hann 正規化與最後完整 STFT frame。
-- report self-test 涵蓋負相關建議抑制、BGM base gain 與 Duck Amount 只套用一次、LUFS／dB 單位、檔名 escape、自訂 `0`／無效值及 stale run 競態。
-- localhost in-app browser 於 `1440x900`、`1024x768` 複核 empty、loading、voice、bgm、both、error-voice、error-bgm、large-file、自訂錯誤、結果卡與 Ducking 區；皆無水平溢位或 console error/warn。
-- Playwright Chromium E2E 重新驗證 4 項通過（2.9 秒）：兩種桌面尺寸與 preview states、合成 WAV upload／換檔／大檔拒絕、accessibility／自訂驗證／長惡意檔名，以及 `file://` classic assets；GitHub Actions `Verify #10` 為 rewrite 前同一 tree 的成功紀錄。
-- GitHub Actions runtime 已由 `actions/checkout@v4`／`actions/setup-node@v4` 升級至官方目前使用的 `v7`；`Verify #12` 為 rewrite 前同一 workflow 的成功紀錄（44 秒），annotations 為空，原 Node.js 20 棄用警告已消失。
-- History rewrite 已覆蓋 17 個 reachable refs／36 個 commits；author／committer 非 GitHub `noreply` 計數為 0，reachable history 無 credential pattern、私人音檔路徑或 audio-like path；所有 refs 的 tree 保持不變。
-- `git push --force-with-lease` 已更新 9 個 origin branches，推送後遠端 rewrite tip SHA 全部核對一致；文件提交後已以一般 fast-forward push 與 `git rev-parse`／`git ls-remote` 重新核對 `main`／`origin/main` 一致。
-- GitHub Pages source 已儲存為 `main`／`(root)`；公開網址已載入工具頁面，HTTP 200 通過 `index.html`、`styles.css`、`audio-analysis.js`、`app.js`，console error／warn 為 0。
-- Firefox / WebKit smoke：`npm run test:smoke:browsers` 共 4 項測試通過，涵蓋首頁、控制項、preview states、1024x768 / 1440x900 溢位、`file://` classic assets 與 zero console/page errors；PR #10 的 GitHub Actions Verify 在最終 head 通過後才 merge。
+- 2026-11-30（靜態修正後）：`npm.cmd ci`、`npm.cmd run lint`（`node --check audio-analysis.js && node --check app.js`）、`npm.cmd run test:report`（`{"ok":true,"failures":[],"interaction":"passed"}`）、`npm.cmd run test:dsp`（7 fixtures 全部通過）與 `git diff --check` 通過。
+- 2026-11-30 本機 Windows Playwright 實測（已安裝 Chromium 140 / Firefox 141 / WebKit 26.0）：
+  - `file://` 直接開啟靜態資產測試於 Chromium、Firefox、WebKit 皆通過。
+  - `npm.cmd run test:e2e`（Chromium）：`file://` 通過（1/4）；`http://127.0.0.1:8123/` 的 3 項 E2E 失敗，診斷顯示本機 AdGuard 攔截 `headless_shell.exe` 的 localhost HTTP 流量並注入 `http://local.adguard.org/...` 腳本，造成 `styles.css` `net::ERR_CONNECTION_RESET`、頁面逾時或 `app.js` 未初始化（`#versionBadge` 為空、`#copyBtn` 未停用）。
+  - `npm.cmd run test:smoke:browsers`（Firefox / WebKit）：兩個 `file://` 測試通過；`firefox-smoke` localhost 測試因本機 AdGuard 攔截 `firefox.exe`（`NS_ERROR_NET_RESET` 與 `local.adguard.org` 注入）導致 `#versionBadge` 為空而失敗，`webkit-smoke` localhost 測試在最近一次併發執行時亦出現 `page.goto('/')` 30 秒逾時（合計最近一次 2/4 通過、2/4 失敗；前次曾 3/4 通過）。
+- 既有歷史／線上基準仍有效：2026-09-09 history rewrite（36 commits／17 refs 無非 `noreply` author 與憑證／私人音檔路徑）與 GitHub Pages 公開網址可載入 `v0.3.2`；先前 PR #10 與 `Verify #12` 已於 CI 通過，本次修正後之完整 `test:e2e` 與 `firefox-smoke` 尚待推上 GitHub 後由 GitHub Actions `Verify` 複核。
 - 本批仍未執行真實音檔聆聽；Firefox / WebKit 尚未驗證真實 codec upload/decode 行為。
 
 ## 下一步
 
-1. 由使用者對真實樣本完成人工聆聽，標記工具建議的 matched、missed、overreacted，再決定是否調整主觀門檻。
-2. 若要處理長檔或完整成品 QC，再另案評估 Worker、分批處理／取消及 Final Mix QC；不要與本批客觀修正綁在一起。
+1. 將本機 `main` 上已驗證的兩個 commits 推上 `origin/main`，並確認 GitHub Actions `Verify` workflow（無本機防毒／過濾軟體干擾）全數通過。
+2. 由使用者對真實樣本完成人工聆聽，標記工具建議的 matched、missed、overreacted，再決定是否調整主觀門檻。
+3. 若要處理長檔或完整成品 QC，再另案評估 Worker、分批處理／取消及 Final Mix QC；不要與本批客觀修正綁在一起。
 
 ## 風險與限制
 
@@ -67,7 +65,7 @@
 - 部分格式或瀏覽器可能無法快速提供 metadata；此批選擇安全拒絕而非解碼原始大檔，使用者需改輸出代表片段。
 - mono downmix 對反相或複雜多聲道素材可能抵消頻段與噪音能量；目前會抑制相關建議，但尚未提供逐聲道頻譜，>2 聲道仍只有 caveat。
 - Chromium 仍是完整 synthetic WAV upload/decode E2E 的自動驗證瀏覽器；Firefox / WebKit 目前只做不依賴真實 codec 的輕量 desktop smoke，真實 codec/Web Audio 行為仍可能不同。
-- `v0.3.2` 的程式 tree 已通過本地驗證並完成 history rewrite／force push；repository 已公開，GitHub Pages 已從 `main`／`(root)` 建置並可載入公開網址。
+- 本機 Windows 若啟用 AdGuard 過濾 loopback HTTP 流量，會干擾 Playwright 對 `http://127.0.0.1:8123/` 的測試（`python -m http.server` 本身對 `file://` 與乾淨瀏覽器請求可提供靜態檔）；`error-voice`／`error-bgm` 的跨瀏覽器 smoke 與 Chromium localhost E2E 在本機尚未能完成全過驗收，需由 GitHub Actions CI 複核。
 - 手機不再是正式支援環境，未執行本批手機版 smoke check。
 - `真實音檔/` 及私人來源檔不可提交或上傳。
 - 目前 tracked files 與 reachable rewritten history 未發現明顯 API Key、token、password、email-like content 或私人音檔路徑；原始 pre-rewrite history 僅保留在本機 reflog／暫存 backup bundle 與 mirror，這些檔案不可分享或提交。GitHub 對遠端 unreachable object／cache 的清理時間不由本 repo 控制。
