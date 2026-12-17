@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-function makeToneWav(seconds = 1, freqHz = 440, amplitude = 0.2, sampleRate = 48000) {
+function makeToneWav(seconds = 1, freqHz = 440, amplitude = 0.2, sampleRate = 48000, hotWindow = null) {
   const numFrames = Math.round(seconds * sampleRate);
   const dataSize = numFrames * 2;
   const out = Buffer.alloc(44 + dataSize);
@@ -17,14 +17,16 @@ function makeToneWav(seconds = 1, freqHz = 440, amplitude = 0.2, sampleRate = 48
   out.write('data', 36);
   out.writeUInt32LE(dataSize, 40);
   for (let i = 0; i < numFrames; i++) {
-    const sample = Math.round(amplitude * Math.sin((2 * Math.PI * freqHz * i) / sampleRate) * 32767);
+    const t = i / sampleRate;
+    const amp = hotWindow && t >= hotWindow[0] && t < hotWindow[1] ? hotWindow[2] : amplitude;
+    const sample = Math.round(amp * Math.sin((2 * Math.PI * freqHz * i) / sampleRate) * 32767);
     out.writeInt16LE(sample, 44 + i * 2);
   }
   return out;
 }
 
-const voiceWav = makeToneWav(1, 320, 0.12);
-const bgmWav = makeToneWav(1, 660, 0.18);
+const voiceWav = makeToneWav(2, 320, 0.14, 48000, [0.5, 0.8, 0.85]); // -1.4 dBFS burst > -3.0 dBTP
+const bgmWav = makeToneWav(2, 660, 0.22, 48000);
 
 async function chooseTrackWithKeyboard(page, trackId, file) {
   const chooserPromise = page.waitForEvent('filechooser');
@@ -33,7 +35,7 @@ async function chooseTrackWithKeyboard(page, trackId, file) {
   await chooser.setFiles(file);
 }
 
-test('desktop empty, loading, preview states, copy report, and keyboard navigation have zero console errors', async ({ page }) => {
+test('v0.5.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
   const errors = [];
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -41,12 +43,24 @@ test('desktop empty, loading, preview states, copy report, and keyboard navigati
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    await expect(page.locator('#versionBadge')).toContainText('v0.4.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.5.0');
+    await expect(page.locator('#platformSel')).toHaveValue('company_loud');
+    await expect(page.locator('#rDisp')).toContainText('-14 LUFS');
+    await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#copyBtn')).toBeDisabled();
+
+    // Advanced custom & Essential Sound collapsed by default; old tuning/export elements removed
+    await expect(page.locator('#customDetails')).not.toHaveAttribute('open', '');
+    await expect(page.locator('#essentialSoundDetails')).not.toHaveAttribute('open', '');
+    for (const removed of ['.fx-range', '.fx-enable-cb', '.ab-btn', '#export-voice', '#export-bgm', '#bitDepthSel', '#bgmLevelModeSel', '#verify-voice']) {
+      await expect(page.locator(removed)).toHaveCount(0);
+    }
+
     await page.locator('#drop-voice').focus();
     await expect(page.locator('#drop-voice')).toBeFocused();
     await page.locator('#tab-voice').press('ArrowRight');
     await expect(page.locator('#tab-bgm')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#bgmStepGuard')).toContainText('請先完成步驟 1 人聲分析');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
   }
 
@@ -56,71 +70,92 @@ test('desktop empty, loading, preview states, copy report, and keyboard navigati
   await page.goto('/?preview=both');
   await expect(page.locator('#res-voice')).toHaveClass(/show/);
   await expect(page.locator('#chain-voice .chain-arr')).toHaveCount(5);
-  await expect(page.locator('#chain-bgm .chain-arr')).toHaveCount(4);
+  await expect(page.locator('#chain-bgm .chain-arr')).toHaveCount(2);
+  await expect(page.locator('#res-voice .fxcard-skipped')).toHaveCount(1);
+  await expect(page.locator('#res-voice .btn-copy-fx').first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
+
   await page.locator('#copyBtn').click();
-  await expect(page.locator('#copyBtn')).toContainText(/已複製報告|複製失敗/);
+  await expect(page.locator('#copyBtn')).toContainText(/已複製清單|複製失敗/);
   expect(errors).toEqual([]);
 });
 
-test('Worker WAV analysis, A/B mode toggle, effect tweaking, and direct WAV export work end-to-end', async ({ page }) => {
+test('two-step upload, real-time target recalculation, waveform markers, and raw inspection player work end-to-end', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
 
   await page.goto('/');
-  await chooseTrackWithKeyboard(page, 'voice', { name: 'sample-voice.wav', mimeType: 'audio/wav', buffer: voiceWav });
-  await expect(page.locator('#res-voice')).toHaveClass(/show/, { timeout: 10_000 });
-  await expect(page.locator('#export-voice')).toBeEnabled();
-  await expect(page.locator('#play-voice')).toBeEnabled();
 
-  // Switch A/B mode cleanly
-  await page.locator('#res-voice .ab-btn[data-mode="original"]').click();
-  await expect(page.locator('#res-voice .ab-btn[data-mode="original"]')).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('#res-voice .ab-btn[data-mode="tuned"]').click();
-  await expect(page.locator('#res-voice .ab-btn[data-mode="tuned"]')).toHaveAttribute('aria-pressed', 'true');
-
-  // Direct Voice WAV Export triggers browser download and displays post-export verification panel
-  const downloadPromise = page.waitForEvent('download');
-  await page.locator('#export-voice').click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/sample-voice_tuned_.*LUFS\.wav$/);
-  await expect(page.locator('#verify-voice')).toBeVisible();
-  await expect(page.locator('#verify-voice')).toContainText('已獨立輸出並完成實測驗證');
-
-  // Upload BGM -> unlocks cross-track masking, timeline Ducking reference, and independent BGM WAV export
+  // Step 2 guard safely handles BGM uploaded before Step 1 Voice
   await page.locator('#tab-bgm').click();
+  await expect(page.locator('#bgmStepGuard')).toContainText('請先完成步驟 1 人聲分析');
   await chooseTrackWithKeyboard(page, 'bgm', { name: 'sample-bgm.wav', mimeType: 'audio/wav', buffer: bgmWav });
   await expect(page.locator('#res-bgm')).toHaveClass(/show/, { timeout: 10_000 });
+  await expect(page.locator('#st-bgm')).toContainText('BGM 單軌估算完成');
+
+  // Return to Step 1 and upload Voice WAV
+  await page.locator('#goStep1Btn').click();
+  await expect(page.locator('#tab-voice')).toHaveAttribute('aria-selected', 'true');
+  await chooseTrackWithKeyboard(page, 'voice', { name: 'sample-voice.wav', mimeType: 'audio/wav', buffer: voiceWav });
+  await expect(page.locator('#res-voice')).toHaveClass(/show/, { timeout: 10_000 });
+
+  // Waveform problem markers (<= 5) and raw 3s inspection player + Space shortcut + Loop toggle
+  const chipCount = await page.locator('#wf-markers-voice .wf-chip').count();
+  expect(chipCount).toBeGreaterThanOrEqual(1);
+  expect(chipCount).toBeLessThanOrEqual(5);
+  await expect(page.locator('#wf-markers-voice')).toContainText('爆音風險');
+
+  await expect(page.locator('#play-voice')).toBeEnabled();
+  await page.locator('#loop-voice').click();
+  await expect(page.locator('#loop-voice')).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Space');
+  await expect(page.locator('#play-voice')).toHaveText('暫停');
+  await page.keyboard.press('Space');
+  await expect(page.locator('#play-voice')).toHaveText('播放 3 秒原音');
+
+  // Single-effect copy feedback
+  const firstCopyFx = page.locator('#res-voice .btn-copy-fx').first();
+  await firstCopyFx.click();
+  await expect(firstCopyFx).toHaveText(/已複製|複製失敗/);
+
+  // Verify Step 2 now shows locked Step 1 baseline & Fader value updates in real time on target switch
+  await page.locator('#tab-bgm').click();
+  await expect(page.locator('#bgmStepGuard')).toContainText('已鎖定步驟 1 人聲基準');
+  const faderLoud = await page.locator('#fx-bgm-fader table.p').innerText();
+
+  await page.locator('#platformSel').selectOption('company_natural');
+  await expect(page.locator('#rDisp')).toContainText('-16 LUFS');
+  const faderNatural = await page.locator('#fx-bgm-fader table.p').innerText();
+  expect(faderNatural).not.toEqual(faderLoud);
+
+  await page.locator('#platformSel').selectOption('youtube');
+  await expect(page.locator('#mDisp')).toContainText('-1.0 dBTP');
+  await page.locator('#tab-voice').click();
+  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-1.0 dB');
+
+  // Open Essential Sound Ducking optional foldout & verify warning
+  await page.locator('#essentialSoundDetails summary').click();
   await expect(page.locator('#mixSec')).toBeVisible();
-  await expect(page.locator('#export-mix')).toHaveCount(0);
-
-  // Switch BGM export level mode to 'reference' -> verifies timeline reference sync & independent BGM WAV download
-  await page.locator('#bgmLevelModeSel').selectOption('reference');
-  await expect(page.locator('#mixNote')).toContainText('對齊無對白基準');
-  const bgmDownloadPromise = page.waitForEvent('download');
-  await page.locator('#export-bgm').click();
-  const bgmDownload = await bgmDownloadPromise;
-  expect(bgmDownload.suggestedFilename()).toMatch(/sample-bgm_bgm_ref_-14LUFS\.wav$/);
-  await expect(page.locator('#verify-bgm')).toBeVisible();
-  await expect(page.locator('#verify-bgm')).toContainText('對齊無對白基準');
-
-  // Switch BGM export level mode to 'bed' -> prevents double attenuation in PR/AU guidance
-  await page.locator('#bgmLevelModeSel').selectOption('bed');
-  await expect(page.locator('#mixNote')).toContainText('免再開 Ducking');
+  await expect(page.locator('#essentialSoundDetails')).toContainText('二選一，切勿重複套用');
   expect(errors).toEqual([]);
 });
 
 test('accessible labels, custom validation, invalid file rejection, and filename escaping remain safe', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByLabel('常用響度起始目標')).toBeVisible();
-  await expect(page.getByLabel('預期輸出格式')).toBeVisible();
-  await expect(page.getByLabel('內容類型')).toBeVisible();
+  await expect(page.getByLabel('目標響度規範')).toBeVisible();
+  await expect(page.getByLabel('預期成片輸出格式')).toBeVisible();
+  await expect(page.getByLabel('影片節奏類型（BGM 落差參考）')).toBeVisible();
   await expect(page.locator('#res-voice')).toHaveAttribute('aria-label', '人聲分析結果');
 
   await page.locator('#platformSel').selectOption('custom');
+  await expect(page.locator('#customDetails')).toHaveAttribute('open', '');
   await page.locator('#cLufs').fill('0');
   await page.locator('#cTp').fill('0');
   await expect(page.locator('#rDisp')).toContainText('0 LUFS');
+  await page.locator('#outFmtSel').selectOption('lossy');
+  await expect(page.locator('#mDisp')).toContainText('-1.0 dBTP');
+
   await page.locator('#cLufs').fill('');
   await expect(page.locator('#customError')).toBeVisible();
   await expect(page.locator('#cLufs')).toHaveAttribute('aria-invalid', 'true');

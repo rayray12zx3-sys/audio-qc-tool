@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('desktop smoke: core layout, controls, preview states, and modular assets', async ({ page }) => {
+test('desktop smoke: v0.5.0 core layout, 2-step guards, preview states, and zero removed controls', async ({ page }) => {
   const errors = [];
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -13,10 +13,12 @@ test('desktop smoke: core layout, controls, preview states, and modular assets',
     await page.setViewportSize(viewport);
     await page.goto('/');
 
-    await expect(page.locator('#versionBadge')).toContainText('v0.4.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.5.0');
+    await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#drop-voice')).toBeVisible();
 
     await page.locator('#tab-bgm').click();
+    await expect(page.locator('#bgmStepGuard')).toBeVisible();
     await expect(page.locator('#drop-bgm')).toBeVisible();
 
     await page.locator('#tab-voice').click();
@@ -24,6 +26,8 @@ test('desktop smoke: core layout, controls, preview states, and modular assets',
 
     await expect(page.locator('#platformSel')).toBeVisible();
     await expect(page.locator('#copyBtn')).toBeVisible();
+    await expect(page.locator('#customDetails')).not.toHaveAttribute('open', '');
+    await expect(page.locator('#essentialSoundDetails')).not.toHaveAttribute('open', '');
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
   }
@@ -41,12 +45,15 @@ test('desktop smoke: core layout, controls, preview states, and modular assets',
 
   await page.goto('/?preview=both');
   await expect(page.locator('#res-voice')).toHaveClass(/show/);
+  await expect(page.locator('#wf-markers-voice .wf-chip').first()).toBeVisible();
   await page.locator('#tab-bgm').click();
   await expect(page.locator('#res-bgm')).toHaveClass(/show/);
-  await expect(page.locator('#bgmLevelModeSel')).toBeVisible();
-  await expect(page.locator('#export-mix')).toHaveCount(0);
+  await expect(page.locator('#bgmStepGuard')).toContainText('已鎖定步驟 1 人聲基準');
   await expect(page.locator('#chain-voice .chain-arr')).toHaveCount(5);
-  await expect(page.locator('#chain-bgm .chain-arr')).toHaveCount(4);
+  await expect(page.locator('#chain-bgm .chain-arr')).toHaveCount(2);
+  for (const removed of ['.fx-range', '.ab-btn', '#export-voice', '#export-bgm', '#bgmLevelModeSel', '#bitDepthSel']) {
+    await expect(page.locator(removed)).toHaveCount(0);
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
   expect(errors).toEqual([]);

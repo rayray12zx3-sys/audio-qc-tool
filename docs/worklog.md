@@ -2,6 +2,16 @@
 
 Compact record of project iterations. Keep entries factual and short.
 
+## 2026-12-17
+
+### Upgrade to v0.5.0 PR Audio Track Mixer pure diagnostic & parameter advisor
+
+- Type: `refactor`, `audio logic`, `UI-only`, `test`, `documentation`
+- Files: `package.json`, `index.html`, `styles.css`, `src/config.js`, `src/dsp/analysis-core.js`, `src/dsp/mastering-core.js` (deleted), `src/workers/audio-worker.js`, `src/workers/worker-client.js`, `src/rules/engine.js`, `src/audio/live-engine.js`, `src/ui/waveform.js`, `src/ui/renderers.js`, `src/main.js`, `tests/dsp-self-test.mjs`, `scripts/report-self-test.mjs`, `tests/app.spec.mjs`, `tests/desktop-smoke.spec.mjs`, `TASK_STATE.md`, `PROJECT_PROGRESS.md`, `README.md`, `docs/worklog.md`
+- Completed: Removed browser manual sliders (`.fx-range`), override state, simulated A/B tuning (`buildVoiceWebAudioGraph` / `buildBgmWebAudioGraph` / `renderTrackOffline`), and WAV mastering/export (`src/dsp/mastering-core.js`, Worker `finalize-export`, export buttons, `bitDepthSel`, `bgmLevelModeSel`). Converted workflow into 2-step Voice -> BGM with prerequisite guard, `company_loud` (`-14 LUFS / -3.0 dBTP`) default, 100% real-time target recalculation, 1:1 Premiere Pro Audio Track Mixer slot alignment (Track 1 `Audio Gain` + Slots 1–5; Track 2 `Track Fader` + Slots 1–2; bottom collapsed optional Essential Sound Ducking with mutual-exclusion warning), mandatory effect/param/skip plain-language reasons, single-effect & full checklist copy, waveform peak/sibilance/noise markers (top 5 quick-jump chips), and Sticky zero-DSP 3-second raw audio inspection player with `Space` shortcut.
+- Verification: `npm run build`, `npm run lint`, `node --check` on all test/script files, `npm run test:dsp` (11 fixtures), `npm run test:report` (10 checks), `npm run smoke:manual`, and `git diff --check` all passed. Node `@playwright/test` (`npm run test:e2e` / `test:smoke:browsers`) could not run directly in the offline container without `node_modules`, so equivalent verification ran via Python Playwright (`playwright 1.65.2` + `/opt/ms-playwright`) against `node scripts/dev-server.mjs`: static routes (`200` / `/.gitignore` `403`), Chromium/Firefox/WebKit desktop smoke (`1440x900` & `1024x768`), and full Chromium E2E all passed with zero local console/page errors or horizontal overflow.
+- Risk: Local changes are not pushed to `origin/main`; GitHub Actions CI `Verify` (`npm ci` + Playwright specs) and real-world Premiere Pro listening validation remain pending.
+
 ## 2026-11-30
 
 ### Pin CI runner to ubuntu-24.04 and confirm Verify CI pass

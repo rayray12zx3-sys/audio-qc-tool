@@ -1,13 +1,13 @@
 {
   "name": "audio-tuning-tool",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev-server.mjs",
     "start": "node scripts/dev-server.mjs",
-    "build": "node --check scripts/dev-server.mjs && node --check src/config.js && node --check src/dsp/analysis-core.js && node --check src/dsp/mastering-core.js && node --check src/workers/audio-worker.js && node --check src/workers/worker-client.js && node --check src/rules/engine.js && node --check src/audio/live-engine.js && node --check src/ui/waveform.js && node --check src/ui/renderers.js && node --check src/main.js",
-    "lint": "node --check scripts/dev-server.mjs && node --check src/config.js && node --check src/dsp/analysis-core.js && node --check src/dsp/mastering-core.js && node --check src/workers/audio-worker.js && node --check src/workers/worker-client.js && node --check src/rules/engine.js && node --check src/audio/live-engine.js && node --check src/ui/waveform.js && node --check src/ui/renderers.js && node --check src/main.js",
+    "build": "node --check scripts/dev-server.mjs && node --check src/config.js && node --check src/dsp/analysis-core.js && node --check src/workers/audio-worker.js && node --check src/workers/worker-client.js && node --check src/rules/engine.js && node --check src/audio/live-engine.js && node --check src/ui/waveform.js && node --check src/ui/renderers.js && node --check src/main.js",
+    "lint": "node --check scripts/dev-server.mjs && node --check src/config.js && node --check src/dsp/analysis-core.js && node --check src/workers/audio-worker.js && node --check src/workers/worker-client.js && node --check src/rules/engine.js && node --check src/audio/live-engine.js && node --check src/ui/waveform.js && node --check src/ui/renderers.js && node --check src/main.js",
     "serve": "python -m http.server 8123 --bind 127.0.0.1",
     "smoke:manual": "node scripts/preview-smoke-urls.mjs",
     "test:report": "node scripts/report-self-test.mjs",
