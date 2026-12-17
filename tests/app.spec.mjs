@@ -35,7 +35,7 @@ async function chooseTrackWithKeyboard(page, trackId, file) {
   await chooser.setFiles(file);
 }
 
-test('v0.5.2 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
+test('v0.6.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
   const errors = [];
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -43,7 +43,7 @@ test('v0.5.2 empty, loading, preview states, subtraction, copy, and keyboard nav
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    await expect(page.locator('#versionBadge')).toContainText('v0.5.2');
+    await expect(page.locator('#versionBadge')).toContainText('v0.6.0');
     await expect(page.locator('#platformSel')).toHaveValue('company_loud');
     await expect(page.locator('#rDisp')).toContainText('-14 LUFS');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
@@ -136,6 +136,17 @@ test('two-step upload, real-time target recalculation, waveform markers, and raw
   await expect(page.locator('#mDisp')).toContainText('-1.0 dBTP');
   await page.locator('#tab-voice').click();
   await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-1.0 dB');
+
+  // Step 3 Delivery QC upload, 3 traffic lights, Before/After table & live target recalculation
+  await page.locator('#qcSection').scrollIntoViewIfNeeded();
+  await chooseTrackWithKeyboard(page, 'qc', { name: 'pr-export-qc.wav', mimeType: 'audio/wav', buffer: bgmWav });
+  await expect(page.locator('#res-qc')).toHaveClass(/show/, { timeout: 10_000 });
+  await expect(page.locator('#qcLights .qc-light-card')).toHaveCount(3);
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(6);
+  const qcVerdictYoutube = await page.locator('#qcVerdict').innerText();
+  await page.locator('#platformSel').selectOption('company_natural');
+  await expect(page.locator('#qcVerdict')).not.toHaveText(qcVerdictYoutube);
+  await page.locator('#platformSel').selectOption('youtube');
 
   // Open Essential Sound Ducking optional foldout & verify warning
   await page.locator('#essentialSoundDetails summary').click();

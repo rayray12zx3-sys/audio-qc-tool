@@ -24,6 +24,7 @@
     <nav class="topnav" aria-label="主要工作流程">
       <button type="button" class="nav-link" data-nav-track="voice">步驟 1：人聲 Track 1</button>
       <button type="button" class="nav-link" data-nav-track="bgm">步驟 2：BGM Track 2</button>
+      <button type="button" class="nav-link" data-nav-track="qc">步驟 3：交片複檢</button>
       <button type="button" class="nav-link" data-nav-track="mix">選用 Ducking</button>
     </nav>
     <div class="top-actions">
@@ -94,7 +95,7 @@
       <span class="sep" aria-hidden="true">·</span>
       <span>峰值上限：<b id="mDisp">-3.0 dBTP</b></span>
       <span class="sep" aria-hidden="true">·</span>
-      <span class="note">切換上方選項或自訂數值時，Track 1／Track 2 建議與波形爆音標記皆 100% 即時重算</span>
+      <span class="note">切換上方選項或自訂數值時，Track 1／Track 2 建議、步驟 3 紅綠燈複檢與波形爆音標記皆 100% 即時重算</span>
     </div>
   </section>
 
@@ -263,6 +264,76 @@
       <div class="spec" id="sp-bgm"></div>
     </section>
   </div>
+
+  <!-- Step 3: Delivery QC Traffic-Light Verification -->
+  <section class="qc-section" id="qcSection" aria-label="步驟 3 交片紅綠燈複檢">
+    <div class="qc-header">
+      <div class="qc-step-tag">步驟 3 · PR 匯出成品複檢</div>
+      <h2>交片紅綠燈複檢（改前 vs. 改後對帳）</h2>
+      <p class="qc-desc">
+        在 Premiere Pro 套用上方建議並匯出成品音檔後，上傳到此即時驗算是否符合目前目標規範（<b>True Peak</b>、<b>Integrated LUFS</b> 與<b>動態起伏</b>）；若已完成步驟 1 原始人聲分析，將自動顯示改前 vs. 改後對帳表。
+      </p>
+    </div>
+
+    <div class="drop drop-qc" id="drop-qc" role="button" tabindex="0" aria-controls="fi-qc" aria-label="選擇步驟 3 PR 匯出成品音訊檔">
+      <div class="di" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>
+      </div>
+      <div class="dt">步驟 3：拖曳 PR 匯出成品音檔到這裡，或點擊選擇檔案</div>
+      <div class="dh">檢查 True Peak 峰值防線、Integrated LUFS 響度誤差與 LRA 動態健康度（支援 WAV / MP3 / M4A / MP4，128 MiB · 5 分鐘內）</div>
+      <input type="file" class="fi" id="fi-qc" accept="audio/*,video/mp4">
+    </div>
+
+    <div class="filebar" id="fb-qc">
+      <span><b id="fn-qc"></b> <span id="fm-qc"></span></span>
+      <button type="button" class="rl" data-t="fi-qc">更換成品檔</button>
+    </div>
+
+    <div class="progress-box" id="prog-qc" hidden role="status" aria-live="polite">
+      <div class="progress-head">
+        <span id="prog-lbl-qc">準備複檢…</span>
+        <div class="progress-right">
+          <span class="progress-pct" id="prog-pct-qc">0%</span>
+          <button type="button" class="btn-ghost-sm" id="cancel-qc">取消</button>
+        </div>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="prog-fill-qc"></div></div>
+    </div>
+
+    <div class="status" id="st-qc" role="status" aria-live="polite"></div>
+
+    <section class="result" id="res-qc" role="region" aria-label="交片紅綠燈複檢結果">
+      <div class="qc-verdict" id="qcVerdict"></div>
+      <div class="qc-lights-grid" id="qcLights"></div>
+
+      <div class="audition-bar" aria-label="成品原音查核播放器">
+        <div class="audition-left">
+          <button type="button" class="btn-primary-sm play-btn" id="play-qc">播放 3 秒原音</button>
+          <button type="button" class="btn-ghost-sm loop-btn" id="loop-qc" aria-pressed="false">單次 3 秒</button>
+          <span class="time-readout" id="time-qc">0:00 / 0:00</span>
+          <span class="seg-readout" id="seg-qc"></span>
+          <span class="delta-readout" id="delta-qc"></span>
+        </div>
+        <div class="audition-right">
+          <span class="player-hint">成品原音查核（無濾波）· 點紅燈爆音點直接試聽 3 秒</span>
+        </div>
+      </div>
+
+      <div class="wf-wrap">
+        <canvas class="wf" id="wf-qc" title="點擊成品波形任一位置即播放該處 3 秒原音"></canvas>
+        <div class="wf-markers" id="wf-markers-qc"></div>
+      </div>
+
+      <div class="blk"><span>改前 vs. 改後對帳（步驟 1 原始人聲 vs. PR 匯出成品）</span></div>
+      <div class="qc-compare-hint" id="qcCompareHint" role="status">
+        尚未完成步驟 1 原始人聲分析；目前顯示成品單軌紅綠燈判定，補齊步驟 1 人聲後將自動顯示改前 vs. 改後對帳表。
+      </div>
+      <div id="qcCompareWrap" hidden>
+        <div class="qc-align-summary" id="qcAlignSummary"></div>
+        <div class="qc-table-wrap" id="qcCompare"></div>
+      </div>
+    </section>
+  </section>
 
   <!-- Optional Essential Sound Ducking Foldout (Bottom Collapsed Details) -->
   <section class="mix-section" id="mixSection" aria-label="選用 Essential Sound Ducking 參考">
