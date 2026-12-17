@@ -3,11 +3,24 @@ import {
   APP_UPDATED_AT,
   APP_VERSION,
   DEFAULT_PLATFORM_KEY,
+  DEFAULT_QC_MODE,
+  DUCK_MATRIX,
   PLATFORM_PRESETS,
+  QC_MODES,
   clamp
 } from './config.js';
 import { RawInspectionPlayer } from './audio/live-engine.js';
 import { resolveProblemMarkers } from './dsp/analysis-core.js';
+import {
+  appendCalibrationEntry,
+  buildCalibrationEntry,
+  clearCalibrationLog,
+  computeCalibrationStats,
+  deleteCalibrationEntry,
+  formatCalibrationMarkdown,
+  loadCalibrationLog,
+  serializeCalibrationJson
+} from './rules/calibration-log.js';
 import {
   buildBgmChain,
   buildEssentialSoundDuckPlan,
@@ -23,6 +36,7 @@ import {
   makeTestAnalysis
 } from './rules/engine.js';
 import {
+  renderCalibrationLog,
   renderChain,
   renderDeliveryQc,
   renderDiags,
@@ -41,7 +55,8 @@ const state = {
   settings: {
     platform: PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY],
     outFmt: 'wav',
-    duckType: 'vlog'
+    duckType: 'vlog',
+    qcMode: DEFAULT_QC_MODE
   },
   tracks: {
     voice: null, // { filename, size, audioBuffer, analysis }
@@ -293,19 +308,67 @@ function renderMix() {
   );
 }
 
+function renderQcModeHint() {
+  const hintEl = $('qcModeHint');
+  if (!hintEl) return;
+  const mode = QC_MODES[state.settings.qcMode] ? state.settings.qcMode : DEFAULT_QC_MODE;
+  const platform = state.settings.platform || PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY];
+  const effTp = getEffectiveTp(platform, state.settings.outFmt);
+  const dm = DUCK_MATRIX[state.settings.duckType] || DUCK_MATRIX.vlog;
+  const attMid = Math.round((dm.attMin + dm.attMax) / 2);
+
+  if (mode === 'bgm') {
+    const bgmTgt = (platform.targetLufs + attMid).toFixed(1);
+    hintEl.textContent = `將以「有對白墊底目標」${bgmTgt} LUFS（${platform.targetLufs} ${attMid} dB，±2.0 LU）／峰值 ≤ ${effTp.toFixed(1)} dBTP 判定，不誤判為太小聲。`;
+  } else if (mode === 'voice') {
+    hintEl.textContent = `將以 ${platform.targetLufs} LUFS（±1.5 LU）／峰值 ≤ ${effTp.toFixed(1)} dBTP 判定，並與步驟 1 原音進行完整 6 項對帳。`;
+  } else {
+    hintEl.textContent = `將以最終交片紅線 ${platform.targetLufs} LUFS（±1.5 LU）／峰值 ≤ ${effTp.toFixed(1)} dBTP 判定，並自動隱藏受音樂干擾的單軌底噪列。`;
+  }
+}
+
+function updateCalibrationSaveState() {
+  const btn = $('calSaveBtn');
+  if (!btn) return;
+  btn.disabled = !(state.tracks.qc?.analysis && isCustomConfigValid());
+}
+
+function renderCalibrationSection() {
+  const entries = loadCalibrationLog();
+  const stats = computeCalibrationStats(entries);
+  renderCalibrationLog(
+    {
+      statsEl: $('calStats'),
+      listEl: $('calList'),
+      copyMdBtn: $('calCopyMdBtn'),
+      exportJsonBtn: $('calExportJsonBtn'),
+      clearBtn: $('calClearBtn')
+    },
+    entries,
+    stats
+  );
+}
+
 function renderQc() {
   const session = state.tracks.qc;
   const resEl = $('res-qc');
+  renderQcModeHint();
+  updateCalibrationSaveState();
   if (!session?.analysis) {
     resEl?.classList.remove('show');
     return;
   }
   const a = session.analysis;
-  const qcResult = evaluateDeliveryQc(a, state.settings, state.tracks.voice?.analysis || null);
+  const qcResult = evaluateDeliveryQc(a, state.settings, {
+    voice: state.tracks.voice?.analysis || null,
+    bgm: state.tracks.bgm?.analysis || null
+  });
   renderDeliveryQc(
     {
       verdictEl: $('qcVerdict'),
       lightsEl: $('qcLights'),
+      remediationEl: $('qcRemediation'),
+      compareTitleEl: $('qcCompareTitle'),
       compareHintEl: $('qcCompareHint'),
       compareWrapEl: $('qcCompareWrap'),
       alignSummaryEl: $('qcAlignSummary'),
@@ -338,7 +401,7 @@ function renderQc() {
 
   const deltaEl = $('delta-qc');
   if (deltaEl) {
-    deltaEl.textContent = `${a.kwRms.toFixed(1)} LUFS / ${a.tpDb.toFixed(1)} dBTP（目標 ${qcResult.targetLufs} / ${qcResult.targetTp.toFixed(1)}）`;
+    deltaEl.textContent = `${qcResult.qcModeShortLabel} · ${a.kwRms.toFixed(1)} LUFS / ${a.tpDb.toFixed(1)} dBTP（目標 ${qcResult.targetLufs.toFixed(1)} / ${qcResult.targetTp.toFixed(1)}）`;
   }
   updateTransportUI('qc', player.target === 'qc' ? player.getCurrentTime() : 0, a.dur, player.isPlaying);
   resEl?.classList.add('show');
@@ -627,7 +690,13 @@ async function copySingleEffect(btn) {
 
 // ===== Preview Query States (Preserved for E2E & Smoke Checks) =====
 function applyPreviewState() {
-  const preview = new URLSearchParams(window.location.search).get('preview');
+  const params = new URLSearchParams(window.location.search);
+  const preview = params.get('preview');
+  const qcModeParam = params.get('qcMode');
+  if (qcModeParam && QC_MODES[qcModeParam]) {
+    state.settings.qcMode = qcModeParam;
+    if ($('qcModeSel')) $('qcModeSel').value = qcModeParam;
+  }
   if (!preview) return;
 
   const winPeaks = new Float32Array(120).fill(-8.0);
@@ -663,7 +732,7 @@ function applyPreviewState() {
     smpPkDb: -3.2,
     lra: 8.2,
     noiseFloor: -63.0,
-    bands: { rumble: 0.03, lowMid: 0.14, presence: 0.06, sibilance: 0.04 },
+    bands: { rumble: 0.03, lowMid: 0.14, presence: 0.06, sibilance: 0.04, vocalOverlap: 0.15 },
     problemTimeline: {
       windowSec: 0.1,
       windowPeakDb: qcWinPeaks,
@@ -704,7 +773,7 @@ function applyPreviewState() {
     $('fm-voice').textContent = '(Preview)';
     state.tracks.voice = { filename: 'preview-voice.wav', size: 0, audioBuffer: null, analysis: voicePreview };
   }
-  if (preview === 'bgm' || preview === 'both') {
+  if (preview === 'bgm' || preview === 'both' || preview === 'qc') {
     $('fb-bgm').classList.add('show');
     $('fn-bgm').textContent = 'preview-bgm.wav';
     $('fm-bgm').textContent = '(Preview)';
@@ -817,6 +886,83 @@ function bindSpaceShortcut() {
   });
 }
 
+function setCalStatus(msg, isError = false) {
+  const el = $('calStatus');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.style.color = isError ? '#fca5a5' : '';
+}
+
+function bindCalibrationActions() {
+  $('qcModeSel')?.addEventListener('change', e => {
+    const mode = e.target.value;
+    state.settings.qcMode = QC_MODES[mode] ? mode : DEFAULT_QC_MODE;
+    renderQc();
+  });
+
+  $('calSaveBtn')?.addEventListener('click', () => {
+    const session = state.tracks.qc;
+    if (!session?.analysis || !isCustomConfigValid()) return;
+    const qcResult = evaluateDeliveryQc(session.analysis, state.settings, {
+      voice: state.tracks.voice?.analysis || null,
+      bgm: state.tracks.bgm?.analysis || null
+    });
+    const noteEl = $('calNoteInput');
+    const entry = buildCalibrationEntry(state, qcResult, noteEl ? noteEl.value : '');
+    const res = appendCalibrationEntry(entry);
+    if (noteEl) noteEl.value = '';
+    renderCalibrationSection();
+    if (res.ok) {
+      setCalStatus(`已記錄此次去識別化複檢結果（目前共 ${res.entries.length} 筆，不含任何原始檔名）。`);
+    } else {
+      setCalStatus('無法寫入瀏覽器 localStorage，請確認未封鎖本機儲存空間。', true);
+    }
+  });
+
+  $('calCopyMdBtn')?.addEventListener('click', async () => {
+    const entries = loadCalibrationLog();
+    if (!entries.length) return;
+    try {
+      await writeClipboardText(formatCalibrationMarkdown(entries));
+      setCalStatus(`已複製 Markdown 校準報告（共 ${entries.length} 筆，去識別化）。`);
+    } catch {
+      setCalStatus('複製 Markdown 失敗，請確認剪貼簿權限後重試。', true);
+    }
+  });
+
+  $('calExportJsonBtn')?.addEventListener('click', () => {
+    const entries = loadCalibrationLog();
+    if (!entries.length) return;
+    const jsonText = serializeCalibrationJson(entries);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'audio-qc-calibration-log.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setCalStatus(`已匯出 audio-qc-calibration-log.json（共 ${entries.length} 筆，去識別化）。`);
+  });
+
+  $('calClearBtn')?.addEventListener('click', () => {
+    clearCalibrationLog();
+    renderCalibrationSection();
+    setCalStatus('已清空本機校準紀錄。');
+  });
+
+  $('calList')?.addEventListener('click', e => {
+    const delBtn = e.target.closest('.btn-cal-del');
+    if (!delBtn) return;
+    const id = delBtn.dataset.calId;
+    if (!id) return;
+    const next = deleteCalibrationEntry(id);
+    renderCalibrationSection();
+    setCalStatus(`已刪除單筆校準紀錄（剩餘 ${next.length} 筆）。`);
+  });
+}
+
 function init() {
   copyButtonIdleHtml = $('copyBtn').innerHTML;
   $('versionBadge').textContent = `v${APP_VERSION} · 更新 ${APP_UPDATED_AT}`;
@@ -829,6 +975,7 @@ function init() {
   bindWaveformAndMarkers('bgm');
   bindWaveformAndMarkers('qc');
   bindDelegatedActions();
+  bindCalibrationActions();
   bindSpaceShortcut();
 
   document.querySelectorAll('.rl').forEach(btn => {
@@ -957,6 +1104,7 @@ function init() {
   syncLoopButtons();
   updateRangeUI();
   applyPreviewState();
+  renderCalibrationSection();
   updateCopyButtonState();
 }
 
@@ -970,5 +1118,6 @@ window.__AudioTuningApp = {
   buildReportData: () => buildReportData(state),
   formatReportText: () => formatReportText(state),
   formatEffectCopyText,
-  getPlayer: () => player
+  getPlayer: () => player,
+  getCalibrationLog: () => loadCalibrationLog()
 };

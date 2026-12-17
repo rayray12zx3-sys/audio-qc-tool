@@ -6,13 +6,27 @@ import {
   APP_UPDATED_AT,
   APP_VERSION,
   BGM_CHAIN_ORDER,
+  CALIBRATION_LOG_KEY,
+  CALIBRATION_LOG_MAX,
   DEFAULT_PLATFORM_KEY,
+  DEFAULT_QC_MODE,
   DENOISE_FOCUS_BUTTONS,
   PLATFORM_PRESETS,
   PR_V26_LIMITS,
+  QC_MODES,
   SAFE_MODE_CAPS,
   VOICE_CHAIN_ORDER
 } from '../src/config.js';
+import {
+  appendCalibrationEntry,
+  buildCalibrationEntry,
+  clearCalibrationLog,
+  computeCalibrationStats,
+  deleteCalibrationEntry,
+  formatCalibrationMarkdown,
+  loadCalibrationLog,
+  serializeCalibrationJson
+} from '../src/rules/calibration-log.js';
 import {
   bgmFlags,
   buildBgmChain,
@@ -38,28 +52,34 @@ const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
 assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
 assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
-assert.equal(APP_VERSION, '0.6.0', 'APP_VERSION is 0.6.0');
+assert.equal(APP_VERSION, '0.7.0', 'APP_VERSION is 0.7.0');
 assert.equal(DEFAULT_PLATFORM_KEY, 'company_loud', 'default preset is company_loud');
+assert.equal(DEFAULT_QC_MODE, 'mix', 'default Step 3 QC mode is mix');
+assert.equal(CALIBRATION_LOG_KEY, 'audio_qc_calibration_log_v1');
+assert.equal(CALIBRATION_LOG_MAX, 50);
 assert.equal(PLATFORM_PRESETS.company_loud.targetLufs, -14);
 assert.equal(PLATFORM_PRESETS.company_loud.targetTp, -3.0);
 assert.equal(PLATFORM_PRESETS.company_natural.targetLufs, -16);
 assert.equal(PLATFORM_PRESETS.company_natural.targetTp, -3.0);
 
-// 2. Core subtraction verified in index.html & collapsed details defaults + Step 3 QC tokens
+// 2. Core subtraction verified in index.html & collapsed details defaults + Step 3 QC & calibration log tokens
 const removedIds = [
   'export-voice', 'export-bgm', 'export-mix', 'bitDepthSel', 'bgmLevelModeSel',
   'verify-voice', 'verify-bgm', 'prog-export-voice', 'prog-export-bgm',
-  'reset-voice', 'reset-bgm', 'reset-mix', 'ab-btn', 'fx-range', 'fx-enable-cb'
+  'reset-voice', 'reset-bgm', 'reset-mix', 'ab-btn', 'fx-range', 'fx-enable-cb',
+  'issues/new'
 ];
 removedIds.forEach(token => {
-  assert.ok(!indexHtml.includes(token), `removed tuning/export token "${token}" must not appear in index.html`);
+  assert.ok(!indexHtml.includes(token), `removed/forbidden token "${token}" must not appear in index.html`);
 });
 [
   'company_loud', 'company_natural', 'customDetails', 'essentialSoundDetails',
   'bgmStepGuard', 'wf-markers-voice', 'wf-markers-bgm', 'play-voice', 'loop-voice',
-  'qcSection', 'drop-qc', 'qcLights', 'qcCompare', 'wf-markers-qc', 'play-qc', 'loop-qc'
+  'qcSection', 'qcModeSel', 'drop-qc', 'qcLights', 'qcRemediation', 'qcCompare',
+  'wf-markers-qc', 'play-qc', 'loop-qc',
+  'calSection', 'calNoteInput', 'calSaveBtn', 'calStats', 'calCopyMdBtn', 'calExportJsonBtn', 'calClearBtn', 'calList'
 ].forEach(token => {
-  assert.ok(indexHtml.includes(token), `v0.6.0 token "${token}" present in index.html`);
+  assert.ok(indexHtml.includes(token), `v0.7.0 token "${token}" present in index.html`);
 });
 assert.ok(!/<details[^>]*id="customDetails"[^>]*\bopen\b/.test(indexHtml), 'customDetails collapsed by default');
 assert.ok(!/<details[^>]*id="essentialSoundDetails"[^>]*\bopen\b/.test(indexHtml), 'essentialSoundDetails collapsed by default');
@@ -507,13 +527,19 @@ const qcFailAudio = makeTestAnalysis({
   dur: 30
 });
 
-const qcPassRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }, noisySibilantVoice);
-assert.equal(qcPassRes.overall.level, 'pass', 'compliant master scores green PASS');
-assert.ok(qcPassRes.lights.every(l => l.level === 'pass'), 'all 3 lights PASS for compliant master');
-assert.ok(qcPassRes.comparison && qcPassRes.comparison.rows.length === 6, 'Before vs After shows 6 reconciliation rows when Step 1 Voice exists');
+const qcPassMixRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', qcMode: 'mix' }, noisySibilantVoice);
+assert.equal(qcPassMixRes.overall.level, 'pass', 'compliant mix master scores green PASS');
+assert.ok(qcPassMixRes.lights.every(l => l.level === 'pass'), 'all 3 lights PASS for compliant master');
+assert.ok(qcPassMixRes.comparison && qcPassMixRes.comparison.rows.length === 3, 'mix mode comparison has 3 core rows and hides single-track noise row');
+assert.ok(!qcPassMixRes.comparison.rows.some(r => r.id === 'noise'), 'mix mode hides single-track noise proxy');
+assert.equal(qcPassMixRes.remediation.allPass, true);
+assert.ok(qcPassMixRes.remediation.summary.includes('已達交片標準，無需額外補救'));
+
+const qcPassRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', qcMode: 'voice' }, noisySibilantVoice);
+assert.ok(qcPassRes.comparison && qcPassRes.comparison.rows.length === 6, 'voice mode shows full 6 reconciliation rows when Step 1 Voice exists');
 
 const qcSoloRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }, null);
-assert.equal(qcSoloRes.comparison, null, 'comparison omitted safely when Step 1 Voice missing');
+assert.equal(qcSoloRes.comparison, null, 'comparison omitted safely when source missing');
 
 const qcWarnRes = evaluateDeliveryQc(qcWarnAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
 assert.equal(qcWarnRes.overall.level, 'warn', 'warning thresholds yield amber WARN');
@@ -545,6 +571,7 @@ const qcReportText = formatReportText({
   }
 });
 assert.ok(qcReportText.includes('[步驟 3 · 交片紅綠燈複檢] final-export.wav'), 'full report text exports Step 3 QC results');
+assert.ok(qcReportText.includes('PR 即時補救建議'), 'full report text exports remediation guidance');
 
 // 14. Check 14: Speech segment spread warning across diagVoice, buildTrackReport, and formatReportText
 const spreadVoice = makeTestAnalysis({
@@ -565,5 +592,125 @@ const spreadReport = buildTrackReport('voice', spreadState);
 assert.ok(spreadReport.segmentSpreadWarning.includes('10.2 dB'), 'buildTrackReport exposes segmentSpreadWarning banner text');
 assert.ok(formatReportText(spreadState).includes('剪開單獨調 Clip Gain'), 'formatReportText includes segment spread guidance');
 
+// 15. Check 15: Step 3 3-Mode Target Logic (bgm duck bed -31 LUFS) & PR v26 Remediation Bounds
+const qcBgmCompliant = makeTestAnalysis({ kwRms: -31.5, tpDb: -5.2, lra: 6.5, dur: 30, bands: { vocalOverlap: 0.14, lowMid: 0.22 } });
+const qcBgmResOk = evaluateDeliveryQc(
+  qcBgmCompliant,
+  { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', duckType: 'vlog', qcMode: 'bgm' },
+  { bgm: bgmClash }
+);
+assert.equal(qcBgmResOk.targetLufs, -31.0, 'bgm mode derives -31.0 LUFS (-14 - 17) dialogue bed target');
+assert.equal(qcBgmResOk.overall.level, 'pass', 'ducked -31.5 LUFS BGM scores green PASS (no false quiet failure)');
+assert.equal(qcBgmResOk.remediation.allPass, true);
+assert.ok(qcBgmResOk.comparison && qcBgmResOk.comparison.rows.length === 5, 'bgm mode compares 5 BGM/masking rows');
+assert.ok(qcBgmResOk.comparison.rows.some(r => r.id === 'vocalOverlap'), 'bgm comparison includes vocalOverlap band');
+
+const qcBgmTooQuiet = makeTestAnalysis({ kwRms: -52.0, tpDb: -2.1, lra: 17.0, dur: 30 });
+const qcBgmRemRes = evaluateDeliveryQc(
+  qcBgmTooQuiet,
+  { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', duckType: 'vlog', qcMode: 'bgm' },
+  { bgm: bgmClash }
+);
+assert.equal(qcBgmRemRes.overall.level, 'fail');
+const bgmPeakRem = qcBgmRemRes.remediation.items.find(i => i.id === 'remedy-peak');
+const bgmLoudRem = qcBgmRemRes.remediation.items.find(i => i.id === 'remedy-loudness');
+assert.ok(bgmPeakRem && bgmPeakRem.effectName.includes('Master 總軌 · Hard Limiter'));
+assert.equal(bgmPeakRem.numericValues.ceilingDbtp, -3.0);
+assert.ok(bgmLoudRem && bgmLoudRem.numericValues.trackFaderDeltaDb === 15.0, 'bgm remediation caps Track Fader delta at +15.0 dB');
+assert.ok(bgmLoudRem.numericValues.audioGainOverflowDb > 0, 'bgm remediation splits excess > +15 dB into Audio Gain overflow');
+
+const qcVoiceTooQuiet = evaluateDeliveryQc(
+  makeTestAnalysis({ kwRms: -17.2, tpDb: -2.6, lra: 2.0, dur: 30 }),
+  { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', qcMode: 'voice' },
+  { voice: noisySibilantVoice }
+);
+const vLoudRem = qcVoiceTooQuiet.remediation.items.find(i => i.id === 'remedy-loudness');
+const vDynRem = qcVoiceTooQuiet.remediation.items.find(i => i.id === 'remedy-dynamics');
+assert.equal(vLoudRem.numericValues.audioGainDeltaDb, 3.2, 'voice remediation suggests exact +3.2 dB Audio Gain delta');
+assert.equal(vDynRem.numericValues.thresholdRaiseDb, 3.0, 'over-squashed remediation advises raising Threshold by +3.0 dB');
+
+// Verify every remediation numeric value obeys PR_V26_LIMITS
+for (const remRes of [qcWarnRes, qcSquashedRes, qcFailRes, qcBgmRemRes, qcVoiceTooQuiet]) {
+  for (const item of remRes.remediation.items) {
+    const nv = item.numericValues || {};
+    if (nv.ceilingDbtp !== undefined) {
+      inRange(nv.ceilingDbtp, PR_V26_LIMITS.hardLimiter.maxAmpMinDb, PR_V26_LIMITS.hardLimiter.maxAmpMaxDb, `${item.id}.ceiling`);
+      inRange(nv.lookAheadMs, PR_V26_LIMITS.hardLimiter.lookAheadMinMs, PR_V26_LIMITS.hardLimiter.lookAheadMaxMs, `${item.id}.lookAhead`);
+      inRange(nv.releaseMs, PR_V26_LIMITS.hardLimiter.releaseMinMs, PR_V26_LIMITS.hardLimiter.releaseMaxMs, `${item.id}.release`);
+    }
+    if (nv.audioGainDeltaDb !== undefined) {
+      inRange(nv.audioGainDeltaDb, PR_V26_LIMITS.audioGain.minDb, PR_V26_LIMITS.audioGain.maxDb, `${item.id}.audioGain`);
+      inRange(nv.makeUpAltDb, PR_V26_LIMITS.dynamics.makeUpMinDb, PR_V26_LIMITS.dynamics.makeUpMaxDb, `${item.id}.makeUp`);
+    }
+    if (nv.trackFaderDeltaDb !== undefined) {
+      assert.ok(nv.trackFaderDeltaDb <= PR_V26_LIMITS.trackFader.maxDb, `${item.id}.fader <= +15 dB`);
+    }
+    if (nv.ratio !== undefined) {
+      inRange(nv.ratio, PR_V26_LIMITS.dynamics.ratioMin, PR_V26_LIMITS.dynamics.ratioMax, `${item.id}.ratio`);
+    }
+  }
+}
+
+// 16. Check 16: LocalStorage Calibration Log Build, Retention Cap (50), Stats & Strict Anonymization
+const mockStoreData = new Map();
+const mockStorage = {
+  getItem: k => (mockStoreData.has(k) ? mockStoreData.get(k) : null),
+  setItem: (k, v) => mockStoreData.set(k, String(v)),
+  removeItem: k => mockStoreData.delete(k)
+};
+
+const confidentialState = {
+  settings: { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav', duckType: 'vlog', qcMode: 'mix' },
+  tracks: {
+    voice: { filename: 'CONFIDENTIAL-Client_CEO_Speech_Take99.wav', audioBuffer: { fakeBuffer: true }, analysis: noisySibilantVoice },
+    bgm: { filename: 'SECRET-Licensed_Track_Final.mp3', audioBuffer: { fakeBuffer: true }, analysis: bgmClash },
+    qc: { filename: 'FINAL_EXPORT_DO_NOT_LEAK.wav', audioBuffer: { fakeBuffer: true }, analysis: qcFailAudio }
+  }
+};
+const confidentialQcResult = evaluateDeliveryQc(
+  confidentialState.tracks.qc.analysis,
+  confidentialState.settings,
+  { voice: noisySibilantVoice, bgm: bgmClash }
+);
+const calEntry = buildCalibrationEntry(confidentialState, confidentialQcResult, '已掛 Master Limiter', {
+  id: 'cal-test-1',
+  recordedAt: '2026-12-17T08:00:00.000Z'
+});
+assert.equal(calEntry.appVersion, '0.7.0');
+assert.equal(calEntry.qcMode, 'mix');
+assert.equal(calEntry.targetLufs, -14);
+assert.equal(calEntry.targetTp, -3.0);
+assert.ok(calEntry.sourceMetrics && calEntry.suggestedSummary && calEntry.qcMetrics && calEntry.deltas && calEntry.statuses);
+
+appendCalibrationEntry(calEntry, mockStorage);
+for (let i = 0; i < 54; i++) {
+  const dummy = buildCalibrationEntry(confidentialState, confidentialQcResult, `note-${i}`, {
+    id: `cal-cap-${i}`,
+    recordedAt: `2026-12-17T08:${String(i).padStart(2, '0')}:00.000Z`
+  });
+  appendCalibrationEntry(dummy, mockStorage);
+}
+const loadedCapped = loadCalibrationLog(mockStorage);
+assert.equal(loadedCapped.length, CALIBRATION_LOG_MAX, 'calibration log enforces 50-entry retention cap');
+assert.equal(loadedCapped[0].id, 'cal-cap-53', 'newest calibration entry appears first');
+
+const calStats = computeCalibrationStats(loadedCapped);
+assert.equal(calStats.totalCount, 50);
+assert.equal(calStats.readyForCalibration, true);
+assert.equal(calStats.peakOverCount, 50);
+
+const mdReport = formatCalibrationMarkdown([calEntry]);
+const jsonExport = serializeCalibrationJson([calEntry]);
+for (const payload of [JSON.stringify(calEntry), mdReport, jsonExport, mockStoreData.get(CALIBRATION_LOG_KEY)]) {
+  for (const forbidden of ['CONFIDENTIAL', 'CEO_Speech', 'SECRET', 'FINAL_EXPORT', '.wav', '.mp3', 'fakeBuffer', 'issues/new']) {
+    assert.ok(!payload.includes(forbidden), `anonymized calibration output must never contain "${forbidden}"`);
+  }
+}
+
+const afterDel = deleteCalibrationEntry('cal-cap-53', mockStorage);
+assert.equal(afterDel.length, 49);
+clearCalibrationLog(mockStorage);
+assert.equal(loadCalibrationLog(mockStorage).length, 0);
+
 console.log('Report self-test passed');
-console.log(JSON.stringify({ ok: true, failures: [], checks: 14 }));
+console.log(JSON.stringify({ ok: true, failures: [], checks: 16 }));

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('desktop smoke: v0.6.0 core layout, 2-step guards, Step 3 QC preview, and zero removed controls', async ({ page }) => {
+test('desktop smoke: v0.7.0 core layout, 3-mode Step 3 QC, calibration log, and zero removed controls', async ({ page }) => {
   const errors = [];
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -13,10 +13,17 @@ test('desktop smoke: v0.6.0 core layout, 2-step guards, Step 3 QC preview, and z
     await page.setViewportSize(viewport);
     await page.goto('/');
 
-    await expect(page.locator('#versionBadge')).toContainText('v0.6.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.7.0');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#drop-voice')).toBeVisible();
     await expect(page.locator('#qcSection')).toBeVisible();
+    await expect(page.locator('#qcModeSel')).toHaveValue('mix');
+    await expect(page.locator('#calSection')).toBeVisible();
+    await expect(page.locator('#calSaveBtn')).toBeDisabled();
+    await expect(page.locator('#calCopyMdBtn')).toBeDisabled();
+    await expect(page.locator('#calExportJsonBtn')).toBeDisabled();
+    await expect(page.locator('#calClearBtn')).toBeDisabled();
+    await expect(page.locator('a[href*="issues/new"]')).toHaveCount(0);
 
     await page.locator('#tab-bgm').click();
     await expect(page.locator('#bgmStepGuard')).toBeVisible();
@@ -60,7 +67,18 @@ test('desktop smoke: v0.6.0 core layout, 2-step guards, Step 3 QC preview, and z
   await page.goto('/?preview=qc');
   await expect(page.locator('#res-qc')).toHaveClass(/show/);
   await expect(page.locator('#qcLights .qc-light-card')).toHaveCount(3);
-  await expect(page.locator('#qcCompare table')).toBeVisible();
+  await expect(page.locator('#qcRemediation')).toContainText('已達交片標準，無需額外補救');
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(3);
+  await expect(page.locator('#calSaveBtn')).toBeEnabled();
+
+  await page.locator('#qcModeSel').selectOption('voice');
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(6);
+
+  await page.locator('#qcModeSel').selectOption('bgm');
+  await expect(page.locator('#qcVerdict')).toContainText('-31.0 LUFS');
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(5);
+  await expect(page.locator('#qcRemediation .qc-remedy-card')).toHaveCount(1);
+  await expect(page.locator('#qcRemediation')).toContainText('Track Fader');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
   expect(errors).toEqual([]);

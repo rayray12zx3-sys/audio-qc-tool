@@ -35,7 +35,7 @@ async function chooseTrackWithKeyboard(page, trackId, file) {
   await chooser.setFiles(file);
 }
 
-test('v0.6.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
+test('v0.7.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
   const errors = [];
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -43,7 +43,7 @@ test('v0.6.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    await expect(page.locator('#versionBadge')).toContainText('v0.6.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.7.0');
     await expect(page.locator('#platformSel')).toHaveValue('company_loud');
     await expect(page.locator('#rDisp')).toContainText('-14 LUFS');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
@@ -83,7 +83,7 @@ test('v0.6.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   expect(errors).toEqual([]);
 });
 
-test('two-step upload, real-time target recalculation, waveform markers, and raw inspection player work end-to-end', async ({ page }) => {
+test('two-step upload, real-time target recalculation, Step 3 3-mode QC, calibration log, and raw player work end-to-end', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
 
@@ -137,16 +137,48 @@ test('two-step upload, real-time target recalculation, waveform markers, and raw
   await page.locator('#tab-voice').click();
   await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-1.0 dB');
 
-  // Step 3 Delivery QC upload, 3 traffic lights, Before/After table & live target recalculation
+  // Step 3 Delivery QC upload, 3-mode switching (mix/voice/bgm), PR remediation & live recalculation
   await page.locator('#qcSection').scrollIntoViewIfNeeded();
   await chooseTrackWithKeyboard(page, 'qc', { name: 'pr-export-qc.wav', mimeType: 'audio/wav', buffer: bgmWav });
   await expect(page.locator('#res-qc')).toHaveClass(/show/, { timeout: 10_000 });
   await expect(page.locator('#qcLights .qc-light-card')).toHaveCount(3);
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(3); // mix mode hides single-track noise row
+
+  await page.locator('#qcModeSel').selectOption('voice');
   await expect(page.locator('#qcCompare tbody tr')).toHaveCount(6);
+
+  await page.locator('#qcModeSel').selectOption('bgm');
+  await expect(page.locator('#qcVerdict')).toContainText('-31.0 LUFS');
+  await expect(page.locator('#qcCompare tbody tr')).toHaveCount(5);
+  await expect(page.locator('#qcRemediation .qc-remedy-card')).toHaveCount(1);
+  await expect(page.locator('#qcRemediation')).toContainText('Track Fader');
+
+  await page.locator('#qcModeSel').selectOption('mix');
   const qcVerdictYoutube = await page.locator('#qcVerdict').innerText();
   await page.locator('#platformSel').selectOption('company_natural');
   await expect(page.locator('#qcVerdict')).not.toHaveText(qcVerdictYoutube);
   await page.locator('#platformSel').selectOption('youtube');
+
+  // Local anonymized calibration log (localStorage write, no filenames stored, copy Markdown, clear)
+  await page.locator('#calSection').scrollIntoViewIfNeeded();
+  await page.locator('#calNoteInput').fill('已於 PR 補測複檢');
+  await page.locator('#calSaveBtn').click();
+  await expect(page.locator('#calList tbody tr')).toHaveCount(1);
+  await expect(page.locator('#calCopyMdBtn')).toBeEnabled();
+  await expect(page.locator('#calExportJsonBtn')).toBeEnabled();
+
+  const storedLogRaw = await page.evaluate(() => localStorage.getItem('audio_qc_calibration_log_v1'));
+  expect(storedLogRaw).toBeTruthy();
+  for (const leakedName of ['sample-voice.wav', 'sample-bgm.wav', 'pr-export-qc.wav']) {
+    expect(storedLogRaw).not.toContain(leakedName);
+  }
+
+  await page.locator('#calCopyMdBtn').click();
+  await expect(page.locator('#calStatus')).toContainText(/已複製 Markdown|複製 Markdown 失敗/);
+
+  await page.locator('#calClearBtn').click();
+  await expect(page.locator('#calList tbody tr')).toHaveCount(0);
+  await expect(page.locator('#calClearBtn')).toBeDisabled();
 
   // Open Essential Sound Ducking optional foldout & verify warning
   await page.locator('#essentialSoundDetails summary').click();

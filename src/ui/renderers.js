@@ -1,8 +1,10 @@
 import {
   BGM_CHAIN_ORDER,
+  CALIBRATION_LOG_MAX,
   DEFAULT_PLATFORM_KEY,
   DISPLAY_BANDS,
   PLATFORM_PRESETS,
+  QC_MODES,
   THRESHOLDS,
   VOICE_CHAIN_ORDER,
   clamp
@@ -295,10 +297,22 @@ export const renderMixSection = renderEssentialSoundSection;
 
 export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
   if (!elements || !qcResult) return;
-  const { verdictEl, lightsEl, compareHintEl, compareWrapEl, alignSummaryEl, compareTableEl } = elements;
+  const {
+    verdictEl,
+    lightsEl,
+    remediationEl,
+    compareTitleEl,
+    compareHintEl,
+    compareWrapEl,
+    alignSummaryEl,
+    compareTableEl
+  } = elements;
   const overall = qcResult.overall;
 
   if (verdictEl) {
+    const targetDesc = qcResult.qcMode === 'bgm'
+      ? `有對白墊底目標 ${qcResult.targetLufs.toFixed(1)} LUFS（主目標 ${qcResult.programTargetLufs} ${qcResult.bgmDuckOffsetDb} dB）／ 峰值上限 ${qcResult.targetTp.toFixed(1)} dBTP`
+      : `目標 ${qcResult.targetLufs} LUFS ／ 峰值上限 ${qcResult.targetTp.toFixed(1)} dBTP`;
     verdictEl.className = `qc-verdict is-${overall.level}`;
     verdictEl.innerHTML = `
       <div class="qc-verdict-main">
@@ -306,7 +320,7 @@ export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
         <span class="qc-verdict-label">${escapeHtml(overall.label)}</span>
         ${qcFilename ? `<span class="sep" aria-hidden="true">·</span><span class="summary-file">${escapeHtml(qcFilename)}</span>` : ''}
       </div>
-      <div class="qc-verdict-sub">目標規範：${escapeHtml(qcResult.targetLabel)}（${qcResult.targetLufs} LUFS / ${qcResult.targetTp.toFixed(1)} dBTP）</div>`;
+      <div class="qc-verdict-sub">複檢模式：<b>${escapeHtml(qcResult.qcModeLabel)}</b> · ${escapeHtml(qcResult.targetLabel)}（${escapeHtml(targetDesc)}）</div>`;
   }
 
   if (lightsEl) {
@@ -323,6 +337,44 @@ export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
         <div class="qc-light-detail">${escapeHtml(light.detail)}</div>
       </article>
     `).join('');
+  }
+
+  if (remediationEl) {
+    const rem = qcResult.remediation;
+    if (!rem || rem.allPass || !rem.items?.length) {
+      remediationEl.innerHTML = `<div class="qc-remedy-pass" role="status"><strong>PR 即時補救建議：</strong>${escapeHtml(rem?.summary || '已達交片標準，無需額外補救')}</div>`;
+    } else {
+      const cardsHtml = rem.items.map(item => {
+        const paramRows = (item.params || []).map(p => `
+          <tr>
+            <td class="p-name">${escapeHtml(p.name)}</td>
+            <td class="p-val">${escapeHtml(p.value)}</td>
+            <td class="p-note">${escapeHtml(p.note)}</td>
+          </tr>`).join('');
+        return `
+          <article class="qc-remedy-card is-${escapeHtml(item.severity)}">
+            <div class="qc-remedy-card-head">
+              <div class="qc-remedy-title">${escapeHtml(item.effectName)}</div>
+              <span class="qc-remedy-target">${escapeHtml(item.target)}</span>
+            </div>
+            <div class="qc-remedy-why"><strong>原因：</strong>${escapeHtml(item.why)}</div>
+            <table class="p">
+              <thead><tr><th>PR 補救調整項目</th><th>建議微調值</th><th>白話原因</th></tr></thead>
+              <tbody>${paramRows}</tbody>
+            </table>
+          </article>`;
+      }).join('');
+      remediationEl.innerHTML = `
+        <div class="qc-remedy-head">${escapeHtml(rem.summary)}</div>
+        <div class="qc-remedy-list">${cardsHtml}</div>`;
+    }
+  }
+
+  if (compareTitleEl && qcResult.compareHeading) {
+    compareTitleEl.textContent = qcResult.compareHeading;
+  }
+  if (compareHintEl && qcResult.compareMissingHint) {
+    compareHintEl.textContent = qcResult.compareMissingHint;
   }
 
   if (qcResult.comparison) {
@@ -346,8 +398,8 @@ export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
           <thead>
             <tr>
               <th>指標項目</th>
-              <th>改前（步驟 1 原音）</th>
-              <th>改後（PR 匯出成品）</th>
+              <th>${escapeHtml(qcResult.comparison.beforeLabel || '改前')}</th>
+              <th>${escapeHtml(qcResult.comparison.afterLabel || '改後')}</th>
               <th>變化量</th>
               <th>對帳判定</th>
             </tr>
@@ -358,5 +410,86 @@ export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
   } else {
     if (compareHintEl) compareHintEl.hidden = false;
     if (compareWrapEl) compareWrapEl.hidden = true;
+  }
+}
+
+export function renderCalibrationLog(elements, entries = [], stats = null) {
+  if (!elements) return;
+  const { statsEl, listEl, copyMdBtn, exportJsonBtn, clearBtn } = elements;
+  const list = Array.isArray(entries) ? entries : [];
+  const hasEntries = list.length > 0;
+
+  if (copyMdBtn) copyMdBtn.disabled = !hasEntries;
+  if (exportJsonBtn) exportJsonBtn.disabled = !hasEntries;
+  if (clearBtn) clearBtn.disabled = !hasEntries;
+
+  if (statsEl && stats) {
+    const fmtDiff = (v, count) => count > 0 ? `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)} LU` : '—';
+    const readyHint = stats.readyForCalibration
+      ? '已累積 ≥ 3 筆，可複製 Markdown 報告進行公式校準'
+      : '累積 3–5 筆後即可匯出校正公式（去識別化）';
+    const modeCards = ['mix', 'voice', 'bgm'].map(mode => {
+      const b = stats.byMode[mode];
+      return `
+        <div class="cal-stat-card">
+          <div class="cal-stat-lbl">${escapeHtml(QC_MODES[mode].shortLabel)}</div>
+          <div class="cal-stat-val">${b.count} 筆 · ${escapeHtml(fmtDiff(b.avgLufsDiff, b.count))}</div>
+          <div class="cal-stat-sub">峰值超標 ${b.peakOverCount} 次 · 綠燈 ${b.passCount} 次</div>
+        </div>`;
+    }).join('');
+
+    statsEl.innerHTML = `
+      <div class="cal-stat-card">
+        <div class="cal-stat-lbl">累積紀錄（本機保留最近 ${CALIBRATION_LOG_MAX} 筆）</div>
+        <div class="cal-stat-val">${stats.totalCount} 筆 · 超標 ${stats.peakOverCount} 次</div>
+        <div class="cal-stat-sub">${escapeHtml(readyHint)}</div>
+      </div>
+      ${modeCards}`;
+  }
+
+  if (listEl) {
+    if (!hasEntries) {
+      listEl.innerHTML = '<div class="cal-empty">尚無本機校準紀錄；完成步驟 3 複檢後點擊「記錄此次複檢結果」，即會以去識別化純數值記錄於本機。</div>';
+    } else {
+      const badgeLabel = level => level === 'pass' ? '綠燈 PASS' : level === 'warn' ? '黃燈警戒' : '紅燈 FAIL';
+      const badgeCls = level => level === 'pass' ? 'sev-good' : level === 'warn' ? 'sev-warn' : 'sev-bad';
+      const rowsHtml = list.map(e => {
+        const ts = String(e.recordedAt || '').replace('T', ' ').slice(0, 16);
+        const diff = Number(e.deltas?.lufsDiff) || 0;
+        const tpOver = Number(e.deltas?.tpOverDb) || 0;
+        const diffStr = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)} dB`;
+        const measuredStr = `${Number(e.qcMetrics.lufs).toFixed(1)} / ${Number(e.qcMetrics.tpDb).toFixed(1)} / ${Number(e.qcMetrics.lra).toFixed(1)}`;
+        const targetStr = `${Number(e.targetLufs).toFixed(1)} / ${Number(e.targetTp).toFixed(1)}`;
+        return `
+          <tr>
+            <td class="num-cell">${escapeHtml(ts)}</td>
+            <td><code>${escapeHtml(e.qcMode)}</code></td>
+            <td class="num-cell">${escapeHtml(targetStr)}</td>
+            <td class="num-cell">${escapeHtml(measuredStr)}</td>
+            <td class="num-cell">${escapeHtml(diffStr)}${tpOver > 0 ? `（TP +${tpOver.toFixed(2)}）` : ''}</td>
+            <td><span class="status-text ${badgeCls(e.statuses?.overall)}">${escapeHtml(badgeLabel(e.statuses?.overall))}</span></td>
+            <td>${escapeHtml(e.note || '—')}</td>
+            <td><button type="button" class="btn-ghost-sm btn-cal-del" data-cal-id="${escapeHtml(e.id)}">刪除</button></td>
+          </tr>`;
+      }).join('');
+      listEl.innerHTML = `
+        <div class="cal-table-wrap">
+          <table class="cal-table">
+            <thead>
+              <tr>
+                <th>紀錄時間</th>
+                <th>模式</th>
+                <th>目標 (LUFS/TP)</th>
+                <th>實測 (LUFS/TP/LRA)</th>
+                <th>偏差</th>
+                <th>燈號</th>
+                <th>備註</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>`;
+    }
   }
 }
