@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('desktop smoke: v0.5.1 core layout, 2-step guards, preview states, and zero removed controls', async ({ page }) => {
+test('desktop smoke: v0.5.2 core layout, 2-step guards, preview states, and zero removed controls', async ({ page }) => {
   const errors = [];
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -13,7 +13,7 @@ test('desktop smoke: v0.5.1 core layout, 2-step guards, preview states, and zero
     await page.setViewportSize(viewport);
     await page.goto('/');
 
-    await expect(page.locator('#versionBadge')).toContainText('v0.5.1');
+    await expect(page.locator('#versionBadge')).toContainText('v0.5.2');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#drop-voice')).toBeVisible();
 

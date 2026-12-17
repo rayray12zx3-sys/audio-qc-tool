@@ -2,7 +2,7 @@
 
 這是本專案跨對話的持續狀態檔。新對話應先讀本檔，再以目前檔案與 Git 狀態核對；若兩者不一致，以實際狀態為準並修正本檔。
 
-最後更新：2026-12-17（v0.5.1 對齊 Premiere Pro v26 參數名稱與硬性上下限完成）
+最後更新：2026-12-17（v0.5.2 EBU Tech 3341 / 3342 標準合規測試與 True Peak / LRA 校準完成）
 
 ## 目前目標
 
@@ -32,36 +32,37 @@
 
 | 檔案 | 用途 |
 | --- | --- |
-| `package.json` | 升級版本至 `0.5.1`；維持精簡 `build` / `lint` 與純靜態零執行期依賴 |
-| `src/config.js` | 升版至 `APP_VERSION = '0.5.1'`，新增 `PR_V26_LIMITS` 權威邊界常數表與 `DENOISE_FOCUS_BUTTONS` 5 顆圖示對照，維持公司預設情境與 1:1 PR 槽位鏈順序 |
-| `src/dsp/analysis-core.js` | 新增 100ms 視窗峰值偵測、齒音片段與底噪停頓偵測及動態 `resolveProblemMarkers`（最多前 5 筆） |
+| `package.json` | 升級版本至 `0.5.2`；維持精簡 `build` / `lint` 與純靜態零執行期依賴 |
+| `src/config.js` | 升版至 `APP_VERSION = '0.5.2'`，保留 `PR_V26_LIMITS`、`DENOISE_FOCUS_BUTTONS` 與 1:1 PR 槽位鏈順序 |
+| `src/dsp/analysis-core.js` | True Peak 升級為 BS.1770-4 / EBU Tech 3341 4x 12-tap Kaiser-sinc polyphase FIR（含 `computeWindowPeakDb` 與嚴格剪枝），並新增匯出 EBU Tech 3342 `loudnessRange`（3s K-weighting 雙門控 `P95 - P10`）與共用 100ms 子區塊能量計算 |
 | `src/dsp/mastering-core.js` | 已刪除（移除離線 WAV mastering 與編碼） |
 | `src/workers/audio-worker.js`、`src/workers/worker-client.js` | 移除 `finalize-export` 路徑，僅保留純分析 Worker 與傳輸 `problemTimeline` buffer |
 | `src/rules/engine.js` | 對齊 Premiere Pro v26 實機欄位名稱、硬性上下限夾限、`Audio Gain`/`Track Fader <= +15.0 dB` 溢位拆段、PR 1:1 槽位規則與三層白話原因 |
 | `src/audio/live-engine.js` | 精簡為零濾波 `RawInspectionPlayer`（3 秒原音播放與循環控制） |
-| `src/ui/waveform.js`、`src/ui/renderers.js` | 新增波形問題區段疊圖與 Top-5 跳轉標籤；移除滑桿／勾選框，改為 PR 參數卡、單行略過卡與選用 Ducking 折疊區 |
-| `index.html`、`styles.css`、`src/main.js` | 重構為兩步驟上傳流程、預設收合自訂與 Essential Sound `<details>`、Sticky 吸頂原音列、全域即時連動與 `Space` 快捷鍵 |
-| `tests/dsp-self-test.mjs`、`scripts/report-self-test.mjs`、`tests/app.spec.mjs`、`tests/desktop-smoke.spec.mjs` | 更新覆蓋公司 `-3.0 dBTP` 標記、兩步驟防呆、即時連動、1:1 PR v26 欄位／硬性邊界壓力測試（`11` 項）及 E2E / smoke 測試 |
-| `TASK_STATE.md`、`PROJECT_PROGRESS.md`、`README.md`、`docs/worklog.md` | 同步 v0.5.1 PR v26 對齊範圍、驗證現況與工作紀錄 |
+| `src/ui/waveform.js`、`src/ui/renderers.js` | 同步 LRA 指標卡標籤為 `Loudness Range (LRA)`（`LU` / EBU Tech 3342）；保留波形問題區段疊圖、Top-5 跳轉與 PR 參數卡 |
+| `index.html`、`styles.css`、`src/main.js` | 兩步驟上傳流程、預設收合自訂與 Essential Sound `<details>`、Sticky 吸頂原音列、全域即時連動與 `Space` 快捷鍵 |
+| `tests/dsp-self-test.mjs`、`scripts/report-self-test.mjs`、`tests/app.spec.mjs`、`tests/desktop-smoke.spec.mjs` | 新增 EBU Tech 3341 / 3342 標準合規測試（共 15 項 DSP fixture），並同步更新版本 `0.5.2` 驗證與 PR v26 邊界測試 |
+| `TASK_STATE.md`、`PROJECT_PROGRESS.md`、`README.md`、`docs/worklog.md` | 同步 v0.5.2 EBU 合規實測誤差、校準紀錄與工作狀態 |
 
 ## 驗證狀態
 
 - 已通過 `npm run build` 與 `npm run lint`（產品 JS 模組與測試腳本 `node --check` 皆通過）。
-- 已通過 `npm run test:dsp`（11 項 DSP 測試，包含 `-3.0 dBTP` 峰值上限標記、齒音／底噪標記與 Top-5 上限）。
-- 已通過 `npm run test:report`（11 項規則／HTML 自檢，含 PR v26 極端邊界壓力測試：`-50 LUFS`、`-4 LUFS / +1 dBTP`、`PLR/LRA 50`、極端齒音、全 5 組 DeNoise Focus 與 `-55 LUFS` BGM 推桿超量自動轉 `Audio Gain` 拆段，確保 100% 數值落於 `PR_V26_LIMITS` 內）。
-- 容器內未安裝 `node_modules`（離線環境無法執行 `npm run test:e2e` / `test:smoke:browsers`，執行 `npm run test:e2e` 回傳 `error: unknown command 'test'`）；已改以本機預裝 Python Playwright（`/opt/ms-playwright`）對 `node scripts/dev-server.mjs` 執行完整等價驗證通過：
-  - 靜態路由檢查（11 條主要頁面與 ES module 路由 `200`、`/.gitignore` 回傳 `403`）
-  - Chromium / Firefox / WebKit 跨瀏覽器桌面 smoke（`1440x900` & `1024x768`，含 `v0.5.1`、`Multiband`、`Gain（左側總增益）`、`Look-Ahead Time`，零水平溢位、零本地 console／page error）
-  - Chromium 完整 E2E（含兩步驟先 BGM 後補 Voice、合成 WAV Worker 分析、問題標記點擊跳轉與 Sticky 吸頂檢查、Loop 與 `Space` 快捷鍵、單張與完整複製、目標規範即時連動、自訂驗證、無效檔案拒絕與 XSS 檔名跳脫）
+- 已通過 `npm run test:dsp`（15 項 DSP 測試，包含 4 項 EBU Tech 3341 / 3342 標準合規驗證）：
+  - **1 kHz 參考正弦波響度（`integratedLoudness` / `kwCoeffs` 既有演算法即通過，未改動）**：Stereo `-23.0 dBFS` peak @ 48 kHz 實測 `-23.0353 LUFS`（誤差 `-0.0353 LU`）；44.1 kHz 實測 `-23.0363 LUFS`（誤差 `-0.0363 LU`）；Mono `-23.0 dBFS` RMS @ 48 kHz 實測 `-23.0353 LUFS`（誤差 `-0.0353 LU`）；Mono `-23.0 dBFS` peak @ 48 kHz 實測 `-26.0456 LUFS`（誤差 `-0.0353 LU` vs `-26.0103 LUFS`）。
+  - **雙門檻 Gating（既有演算法即通過，未改動）**：50% `-23 LUFS`＋50% 純靜音實測 `-23.1009 LUFS`（誤差 `-0.0656 LU`）；`-18 LUFS`＋`-33 LUFS`（`-15 dB` 背景）實測 `-18.0988 LUFS`（誤差 `-0.0635 LU`）。
+  - **Inter-Sample True Peak（48 kHz / 12 kHz `fs/4` / `45°` 相位滿刻度，Sample Peak `-3.0103 dBFS`）**：舊 4x Catmull-Rom 誤差 `-1.0721 dBTP`（未達標），升級 4x 12-tap polyphase FIR 後實測 `+0.0150 dBTP`（誤差 `+0.0150 dBTP`，剪枝 vs 未剪枝差異 `< 1e-9` dB）。
+  - **Loudness Range（LRA — EBU Tech 3342）**：舊 50ms 非門控 RMS 含靜音誤判 `216.9897 dB`（未達標），改採 3.0s K-weighting 雙門控（`-70 LUFS / -20 LU`）後，10 dB 兩段（含／不含 5s 靜音）皆為 `10.0000 LU`、15 dB 兩段為 `15.0000 LU`、定音為 `0.0000 LU`、`-18/-28/-48 LUFS` 相對門控為 `11.5304 LU`。
+- 已通過 `npm run test:report`（11 項規則／HTML 自檢，含 `0.5.2` 與 PR v26 極端邊界壓力測試）。
+- 容器內未安裝 `node_modules`（離線環境無法執行 `npm run test:e2e` / `test:smoke:browsers`）；已以本機預裝 Python Playwright（`/opt/ms-playwright`）對 `node scripts/dev-server.mjs` 通過靜態路由檢查、Chromium / Firefox / WebKit 跨瀏覽器桌面 smoke（含 `v0.5.2`）與完整 Chromium E2E。
 
 ## 下一步
 
-1. 建立 `feat/v0.5.1-pr-v26-limits` 指向 `main` 的 Pull Request，於 GitHub Actions CI `Verify` 驗證 `npm ci` + `test:e2e` + `test:smoke:browsers` 並完成 merge。
+1. 建立 `feat/v0.5.2-ebu-conformance` 指向 `main` 的 Pull Request，於 GitHub Actions CI `Verify` 驗證 `npm ci` + `test:e2e` + `test:smoke:browsers` 並完成 merge。
 2. 以真實公司人聲與 BGM 樣本於 Premiere Pro v26 實際套用建議清單，收集人工耳聽與實務操作回饋。
 
 ## 風險與限制
 
-- 瀏覽器端量測仍是近似分析；Estimated True Peak 採 4x Catmull-Rom 插值，數值與規則仍屬 starting point，不能取代專業 meter 或實際聆聽。
+- 瀏覽器端量測仍是近似分析；Estimated True Peak 採 4x 12-tap polyphase FIR 插值（BS.1770-4 / EBU Tech 3341），數值與規則仍屬 starting point，不能取代專業 meter 或實際聆聽。
 - mono downmix 對反相或複雜多聲道素材可能抵消頻段與噪音能量；反相時已停用 mono 衍生建議，>2 聲道維持 caveat 提醒。
 - 部分瀏覽器或封裝格式可能無法快速讀取 metadata，系統會安全拒絕超時或超過 128 MiB / 5 分鐘的檔案。
 - 本分支尚未於真實 Premiere Pro v26 專案完成人工實測，且直接推播 `main` 受限於環境權限而需透過 PR 合併；手機僅維持基本版面不列為必要驗收。

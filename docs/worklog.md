@@ -4,6 +4,14 @@ Compact record of project iterations. Keep entries factual and short.
 
 ## 2026-12-17
 
+### Add EBU Tech 3341 / 3342 conformance tests and calibrate True Peak / LRA (v0.5.2)
+- Bumped `APP_VERSION` / `package.json` to `0.5.2` on branch `feat/v0.5.2-ebu-conformance`.
+- Added synthetic EBU Tech 3341 / 3342 conformance tests (`ebu-3341-1khz-reference-loudness`, `ebu-3341-dual-gating`, `ebu-3341-inter-sample-true-peak`, `ebu-3342-loudness-range`) in `tests/dsp-self-test.mjs` (`15` fixtures total).
+- Verified existing `integratedLoudness` / `kwCoeffs` passed all 1 kHz reference and dual-gating checks without modification: 48 kHz stereo `-23 dBFS` `-23.0353 LUFS` (`err -0.0353 LU`), 44.1 kHz `-23.0363 LUFS` (`err -0.0363 LU`), mono RMS `-23.0353 LUFS` (`err -0.0353 LU`), mono peak `-26.0456 LUFS` (`err -0.0353 LU`), 50% silence gating `-23.1009 LUFS` (`err -0.0656 LU`), `-15 dB` background gating `-18.0988 LUFS` (`err -0.0635 LU`).
+- Upgraded `truePeak` and `computeWindowPeakDb` in `src/dsp/analysis-core.js` from 4x Catmull-Rom (baseline `fs/4 45deg` error `-1.0721 dBTP`) to a 4x 12-tap Kaiser-windowed sinc polyphase FIR (`halfLen=6, beta=7.0, cutoff=0.85`), improving measured `fs/4 45deg` True Peak to `+0.0150 dBTP` (`err +0.0150 dBTP`, bit-for-bit pruned parity) and extracting `TRUE_PEAK_FIR_TAPS`.
+- Implemented and exported EBU Tech 3342 `loudnessRange(channels, sr)` (3.0s K-weighted sliding blocks at 10 Hz, `-70 LUFS / -20 LU` dual gating, `P95 - P10` spread) reusing a single 100ms K-weighted sub-block pass in `analyzeAudio`, replacing the ungated 50ms mono RMS `lra` (which failed with `216.9897 dB` on signals with 5s silence) and achieving `10.0000 LU` (10 dB w/ and w/o silence), `15.0000 LU`, `0.0000 LU` (constant), and `11.5304 LU` (relative-gated). Updated UI card label in `src/ui/renderers.js` to `Loudness Range (LRA)`.
+- Verified `npm run build`, `npm run lint`, `node --check` on all test/script files, `npm run test:dsp` (`15` fixtures), `npm run test:report` (`11` checks), `git diff --check`, and Python Playwright Chromium/Firefox/WebKit smoke + Chromium E2E (`verify_v050.py`).
+
 ### Align Premiere Pro v26 parameter names and hard limits (v0.5.1)
 - Bumped `APP_VERSION` / `package.json` to `0.5.1` on branch `feat/v0.5.1-pr-v26-limits`.
 - Exported authoritative `PR_V26_LIMITS` and `DENOISE_FOCUS_BUTTONS` in `src/config.js`, and aligned `src/rules/engine.js` with Premiere Pro v26 field names and hard numeric bounds (`Dynamics` Attack `3–10 ms` / non-negative `MakeUp`, `DeEsser: Multiband`, `Parametric Equalizer: Gain（左側總增益）` & `HP` slope `[6..48]`, `H` without Q/Width, `Hard Limiter` `Look-Ahead Time: 7 ms` `[5–20]` & `Release Time: 100 ms` `[40–200]`, `DeNoise` focus icon buttons 1–5, and `Track Fader <= +15.0 dB` / `Audio Gain` overflow split).

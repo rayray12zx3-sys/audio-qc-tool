@@ -111,10 +111,10 @@ export function renderMetrics(container, a, settings) {
       peakToLoudness(a) > THRESHOLDS.plrThresholdDb ? 'fw' : 'fg'
     ),
     metricCell(
-      'RMS Range (LRA-like)',
-      `${a.lra.toFixed(1)} dB`,
-      monoSafe ? '50ms RMS 第 95–10 百分位差' : '負相關低信心',
-      monoSafe ? '' : 'fw'
+      'Loudness Range (LRA)',
+      `${a.lra.toFixed(1)} LU`,
+      'EBU Tech 3342（3s 門控第 95–10 百分位）',
+      ''
     ),
     metricCell(
       'DC Offset',

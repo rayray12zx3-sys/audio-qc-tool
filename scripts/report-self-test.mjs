@@ -34,7 +34,7 @@ const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
 assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
 assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
-assert.equal(APP_VERSION, '0.5.1', 'APP_VERSION is 0.5.1');
+assert.equal(APP_VERSION, '0.5.2', 'APP_VERSION is 0.5.2');
 assert.equal(DEFAULT_PLATFORM_KEY, 'company_loud', 'default preset is company_loud');
 assert.equal(PLATFORM_PRESETS.company_loud.targetLufs, -14);
 assert.equal(PLATFORM_PRESETS.company_loud.targetTp, -3.0);
@@ -54,7 +54,7 @@ removedIds.forEach(token => {
   'company_loud', 'company_natural', 'customDetails', 'essentialSoundDetails',
   'bgmStepGuard', 'wf-markers-voice', 'wf-markers-bgm', 'play-voice', 'loop-voice'
 ].forEach(token => {
-  assert.ok(indexHtml.includes(token), `v0.5.1 token "${token}" present in index.html`);
+  assert.ok(indexHtml.includes(token), `v0.5.2 token "${token}" present in index.html`);
 });
 assert.ok(!/<details[^>]*id="customDetails"[^>]*\bopen\b/.test(indexHtml), 'customDetails collapsed by default');
 assert.ok(!/<details[^>]*id="essentialSoundDetails"[^>]*\bopen\b/.test(indexHtml), 'essentialSoundDetails collapsed by default');
