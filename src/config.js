@@ -1,5 +1,60 @@
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 export const APP_UPDATED_AT = '2026-12-17';
+
+export const PR_V26_LIMITS = {
+  audioGain: { minDb: -96, maxDb: 96 },
+  trackFader: { minDb: -Infinity, maxDb: 15 },
+  denoise: { amountMinPct: 0, amountMaxPct: 100, gainMinDb: 0, gainMaxDb: 20 },
+  deesser: {
+    thresholdMinDb: -80,
+    thresholdMaxDb: 0,
+    freqMinHz: 500,
+    freqMaxHz: 12000,
+    bandwidthMinHz: 100,
+    bandwidthMaxHz: 7500
+  },
+  dynamics: {
+    thresholdMinDb: -60,
+    thresholdMaxDb: 0,
+    ratioMin: 1,
+    ratioMax: 8,
+    attackMinMs: 0.1,
+    attackMaxMs: 10,
+    releaseMinMs: 10,
+    releaseMaxMs: 500,
+    makeUpMinDb: 0,
+    makeUpMaxDb: 24
+  },
+  parametricEq: {
+    freqMinHz: 20,
+    freqMaxHz: 24000,
+    gainMinDb: -48,
+    gainMaxDb: 48,
+    qMin: 0,
+    qMax: 10000,
+    hpSlopes: [6, 12, 18, 24, 30, 36, 48],
+    masterGainMinDb: -96,
+    masterGainMaxDb: 48
+  },
+  hardLimiter: {
+    maxAmpMinDb: -100,
+    maxAmpMaxDb: 0,
+    inputBoostMinDb: -100,
+    inputBoostMaxDb: 50,
+    lookAheadMinMs: 5,
+    lookAheadMaxMs: 20,
+    releaseMinMs: 40,
+    releaseMaxMs: 200
+  }
+};
+
+export const DENOISE_FOCUS_BUTTONS = {
+  all:    '第 1 顆（— 全頻段 / All Frequencies）',
+  lower:  '第 2 顆（┐_ 低頻段 / Lower Frequencies）',
+  mid:    '第 3 顆（∩ 中頻段 / Mid Frequencies）',
+  both:   '第 4 顆（∪ 最高與最低頻 / Highest & Lowest）',
+  higher: '第 5 顆（_┌ 高頻段 / Higher Frequencies）'
+};
 
 export const ANALYSIS_LIMITS = {
   maxBytes: 128 * 1024 * 1024,

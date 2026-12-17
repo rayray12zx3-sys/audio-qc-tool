@@ -4,6 +4,11 @@ Compact record of project iterations. Keep entries factual and short.
 
 ## 2026-12-17
 
+### Align Premiere Pro v26 parameter names and hard limits (v0.5.1)
+- Bumped `APP_VERSION` / `package.json` to `0.5.1` on branch `feat/v0.5.1-pr-v26-limits`.
+- Exported authoritative `PR_V26_LIMITS` and `DENOISE_FOCUS_BUTTONS` in `src/config.js`, and aligned `src/rules/engine.js` with Premiere Pro v26 field names and hard numeric bounds (`Dynamics` Attack `3–10 ms` / non-negative `MakeUp`, `DeEsser: Multiband`, `Parametric Equalizer: Gain（左側總增益）` & `HP` slope `[6..48]`, `H` without Q/Width, `Hard Limiter` `Look-Ahead Time: 7 ms` `[5–20]` & `Release Time: 100 ms` `[40–200]`, `DeNoise` focus icon buttons 1–5, and `Track Fader <= +15.0 dB` / `Audio Gain` overflow split).
+- Added PR v26 extreme boundary stress test suite in `scripts/report-self-test.mjs` (`11` check groups passed) and verified `npm run build`, `npm run lint`, `npm run test:dsp`, `npm run test:report`, plus Python Playwright Chromium/Firefox/WebKit smoke and Chromium E2E (`verify_v050.py`).
+
 ### Upgrade to v0.5.0 PR Audio Track Mixer pure diagnostic & parameter advisor
 
 - Type: `refactor`, `audio logic`, `UI-only`, `test`, `documentation`

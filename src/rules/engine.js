@@ -3,8 +3,10 @@ import {
   APP_VERSION,
   BGM_CHAIN_ORDER,
   DEFAULT_PLATFORM_KEY,
+  DENOISE_FOCUS_BUTTONS,
   DUCK_MATRIX,
   PLATFORM_PRESETS,
+  PR_V26_LIMITS,
   T3,
   THRESHOLDS,
   VOICE_CHAIN_ORDER,
@@ -17,11 +19,69 @@ export const monoDerivedReliable = a => !a?.stereo || a.stereo.corr >= 0;
 export const peakToLoudness = a => a?.peakToLoudness ?? a?.crest ?? 0;
 
 export function getEffectiveTp(platform = PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY], outFmt = 'wav') {
-  return outFmt === 'lossy' ? Math.min(platform.targetTp, -1.0) : platform.targetTp;
+  const raw = outFmt === 'lossy' ? Math.min(platform.targetTp, -1.0) : platform.targetTp;
+  return round1(clamp(raw, PR_V26_LIMITS.hardLimiter.maxAmpMinDb, PR_V26_LIMITS.hardLimiter.maxAmpMaxDb));
 }
 
 export function getAirGainMax(outFmt = 'wav') {
   return outFmt === 'lossy' ? 1.0 : 1.5;
+}
+
+export function pickHpSlope(preferredDb) {
+  const slopes = PR_V26_LIMITS.parametricEq.hpSlopes;
+  let best = slopes[0];
+  let minDist = Math.abs(preferredDb - best);
+  for (const s of slopes) {
+    const d = Math.abs(preferredDb - s);
+    if (d < minDist) {
+      minDist = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/**
+ * Split required voice loudness adjustment between pre-slot Audio Gain (Adjust Gain by)
+ * and Slot 3 Dynamics MakeUp, respecting PR v26 hard bounds (MakeUp >= 0 and <= 24 dB,
+ * Audio Gain in [-96, +96] dB) while prioritizing Audio Gain for ultra-quiet sources.
+ */
+export function computeVoiceGainSplit(a, targetLufs, effTp) {
+  const agLim = PR_V26_LIMITS.audioGain;
+  const dynLim = PR_V26_LIMITS.dynamics;
+  const rawDelta = round1(targetLufs - a.kwRms);
+  const maxSafeGain = round1(effTp - a.tpDb - THRESHOLDS.peakSafetyMarginDb);
+
+  let cgRaw = rawDelta > maxSafeGain ? maxSafeGain : rawDelta;
+  let residualRaw = round1(rawDelta - cgRaw);
+  let prioritizedAudioGain = false;
+
+  // Never push negative gain into Compressor MakeUp; attenuate cleanly via Audio Gain.
+  if (residualRaw < 0) {
+    cgRaw = rawDelta;
+    residualRaw = 0;
+  }
+
+  // Ultra-quiet audio (e.g. -42 / -50 LUFS): prioritize Audio Gain for the main loudness gap
+  // instead of stuffing excessive makeup gain into Dynamics / Limiter.
+  const makeUpSoftCap = 12;
+  if (residualRaw > makeUpSoftCap) {
+    cgRaw = round1(rawDelta - makeUpSoftCap);
+    prioritizedAudioGain = true;
+  }
+
+  const clipGainDb = round1(clamp(cgRaw, agLim.minDb, agLim.maxDb));
+  const makeUpDb = round1(clamp(Math.max(0, rawDelta - clipGainDb), dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
+  const gainCapped = !prioritizedAudioGain && rawDelta > maxSafeGain + 0.05 && makeUpDb > 0.05;
+
+  return {
+    rawDelta,
+    maxSafeGain,
+    clipGainDb,
+    makeUpDb,
+    gainCapped,
+    prioritizedAudioGain
+  };
 }
 
 export function stripHtml(s) {
@@ -204,13 +264,18 @@ export function diagVoice(a, settings = {}) {
     });
   }
 
-  const rawGain = tgt - a.kwRms;
-  const safeGain = round1(effTp - a.tpDb - THRESHOLDS.peakSafetyMarginDb);
-  if (rawGain > safeGain + 0.1) {
+  const gainSplit = computeVoiceGainSplit(a, tgt, effTp);
+  if (gainSplit.gainCapped) {
     d.push({
       title: '前置 Audio Gain 削波風險',
       lvl: 'severe',
-      desc: `達標需 +${rawGain.toFixed(1)} dB，但原檔峰值已達 ${a.tpDb.toFixed(1)} dBTP。已將 Audio Gain 限制於 ${safeGain >= 0 ? '+' : ''}${safeGain.toFixed(1)} dB，剩餘 +${(rawGain - safeGain).toFixed(1)} dB 轉由 Slot 3 Compressor MakeUp 補足。`
+      desc: `達標需 +${gainSplit.rawDelta.toFixed(1)} dB，但原檔峰值已達 ${a.tpDb.toFixed(1)} dBTP。已將 Audio Gain 限制於 ${gainSplit.clipGainDb >= 0 ? '+' : ''}${gainSplit.clipGainDb.toFixed(1)} dB，剩餘 +${gainSplit.makeUpDb.toFixed(1)} dB 轉由 Slot 3 Compressor MakeUp 補足。`
+    });
+  } else if (gainSplit.prioritizedAudioGain) {
+    d.push({
+      title: '極小聲素材需優先前置補齊電平',
+      lvl: 'severe',
+      desc: `實測僅 ${a.kwRms.toFixed(1)} LUFS（距目標差 +${gainSplit.rawDelta.toFixed(1)} dB），已優先將主要增益 +${gainSplit.clipGainDb.toFixed(1)} dB 交由前置 Audio Gain 處理，Slot 3 MakeUp 僅負擔 +${gainSplit.makeUpDb.toFixed(1)} dB。`
     });
   }
 
@@ -407,20 +472,26 @@ export function buildVoiceChain(a, settings = {}) {
   const outFmt = settings.outFmt || 'wav';
   const tgt = platform.targetLufs;
   const effTp = getEffectiveTp(platform, outFmt);
-  const delta = tgt - a.kwRms;
 
-  const maxSafeGain = round1(effTp - a.tpDb - THRESHOLDS.peakSafetyMarginDb);
-  const cgValRaw = round1(delta);
-  const cgDefault = cgValRaw > maxSafeGain ? maxSafeGain : cgValRaw;
-  const gainCapped = cgValRaw > maxSafeGain + 0.05;
-  const residual = round1(cgValRaw - cgDefault);
+  const agLim = PR_V26_LIMITS.audioGain;
+  const dnLim = PR_V26_LIMITS.denoise;
+  const deLim = PR_V26_LIMITS.deesser;
+  const dynLim = PR_V26_LIMITS.dynamics;
+  const eqLim = PR_V26_LIMITS.parametricEq;
+  const limLim = PR_V26_LIMITS.hardLimiter;
+
+  const gainSplit = computeVoiceGainSplit(a, tgt, effTp);
+  const cgDefault = gainSplit.clipGainDb;
+  const gainCapped = gainSplit.gainCapped;
+  const prioritizedAudioGain = gainSplit.prioritizedAudioGain;
+  const residual = gainSplit.makeUpDb;
 
   const flags = voiceFlags(a, settings);
-  if (Math.abs(residual) > 0.1) {
+  if (residual > 0.1) {
     flags.needsComp = true;
     flags.dynamics = true;
   }
-  const cgEnabled = Math.abs(cgDefault) >= 0.5 || gainCapped;
+  const cgEnabled = Math.abs(cgDefault) >= 0.5 || gainCapped || prioritizedAudioGain;
   flags.audiogain = cgEnabled;
   const clipGainDb = cgEnabled ? cgDefault : 0;
   const phaseLimited = !monoDerivedReliable(a);
@@ -437,33 +508,50 @@ export function buildVoiceChain(a, settings = {}) {
     confidence: '中高',
     why: !cgEnabled
       ? `實測人聲 ${a.kwRms.toFixed(1)} LUFS 已貼近目標 ${tgt} LUFS，略過前置增益直接進效果槽`
+      : prioritizedAudioGain
+      ? `實測僅 ${a.kwRms.toFixed(1)} LUFS（距目標 +${gainSplit.rawDelta.toFixed(1)} dB），優先由 Audio Gain 補齊 +${cgDefault.toFixed(1)} dB，避免把過大增益塞進壓縮與限幅`
       : gainCapped
-      ? `實測 ${a.kwRms.toFixed(1)} LUFS 距目標差 ${cgValRaw >= 0 ? '+' : ''}${cgValRaw} dB，受限峰值先推 ${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB 避免削波`
+      ? `實測 ${a.kwRms.toFixed(1)} LUFS 距目標差 ${gainSplit.rawDelta >= 0 ? '+' : ''}${gainSplit.rawDelta} dB，受限峰值先推 ${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB 避免削波`
       : `實測 ${a.kwRms.toFixed(1)} LUFS 與目標 ${tgt} LUFS 差 ${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB，先對齊基礎電平`,
     skipReason: cgEnabled
       ? ''
       : `人聲響度與目標 ${tgt} LUFS 相差不到 0.5 dB，略過 Audio Gain 減少多餘調整`,
     params: cgEnabled ? [
-      param('Adjust Gain by', `${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB`, gainCapped ? '已先預留峰值安全餘裕，剩餘交由壓縮補足' : '依實測與目標響度差值，一次對齊基礎電平'),
+      param(
+        'Adjust Gain by',
+        `${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB`,
+        prioritizedAudioGain
+          ? `優先由前置補齊主要響度缺口（PR 上限 ${agLim.maxDb} dB）`
+          : gainCapped
+          ? '已先預留峰值安全餘裕，剩餘交由壓縮補足'
+          : '依實測與目標響度差值，一次對齊基礎電平'
+      ),
       param('Normalize All Peaks', '不使用', '以平均響度控制音量，避免單點瞬態壓低人聲'),
-      ...(gainCapped ? [
-        param('剩餘增益移轉', `+${residual.toFixed(1)} dB → Slot 3 MakeUp`, '超出安全上限的推力改在壓縮限幅前補齊')
+      ...(residual > 0.1 ? [
+        param('剩餘增益移轉', `+${residual.toFixed(1)} dB → Slot 3 MakeUp`, '超出上限或餘裕之推力改由壓縮補償補足')
       ] : [])
     ] : [],
     steps: cgEnabled ? [
       '於時間軸全選該軌人聲 Clip → 右鍵「Audio Gain」（快捷鍵 G）',
       `選擇「Adjust Gain by」並輸入 ${cgDefault >= 0 ? '+' : ''}${cgDefault.toFixed(1)} dB`,
-      gainCapped ? `剩餘 +${residual.toFixed(1)} dB 將於 Slot 3 Dynamics MakeUp 補齊` : '設定後勿再套用 Essential Sound Auto-Match'
+      residual > 0.1 ? `剩餘 +${residual.toFixed(1)} dB 將於 Slot 3 Dynamics MakeUp 補齊` : '設定後勿再套用 Essential Sound Auto-Match'
     ] : []
   };
 
-  // Slot 1 · DeNoise
-  const dnFocus = flags.rumble && flags.hiss ? 'Highest and Lowest Frequencies'
-    : flags.rumble ? 'Lower Frequencies'
-    : flags.hiss ? 'Higher Frequencies'
-    : 'All Frequencies';
-  const dnAmt = flags.denoise ? flags.denoiseAmt : 0;
-  const dnCompGain = clamp(Math.round(dnAmt * 0.04), 0, 3);
+  // Slot 1 · DeNoise (PR v26 5 focus icon buttons)
+  const dnFocus = (flags.rumble && flags.hiss)
+    ? DENOISE_FOCUS_BUTTONS.both
+    : flags.rumble
+    ? DENOISE_FOCUS_BUTTONS.lower
+    : flags.hiss
+    ? DENOISE_FOCUS_BUTTONS.higher
+    : (!flags.rumble && !flags.hiss && a.bands.mid > 0.45 && a.bands.rumble < 0.03 && a.bands.hiss < 0.02)
+    ? DENOISE_FOCUS_BUTTONS.mid
+    : DENOISE_FOCUS_BUTTONS.all;
+  const dnAmt = flags.denoise
+    ? clamp(Math.round(flags.denoiseAmt), dnLim.amountMinPct, dnLim.amountMaxPct)
+    : 0;
+  const dnCompGain = clamp(Math.round(dnAmt * 0.04), dnLim.gainMinDb, dnLim.gainMaxDb);
   const dnSkipReason = phaseLimited
     ? '左右聲道負相關低信心，略過 DeNoise 避免抵消人聲'
     : !flags.noiseReliable
@@ -484,21 +572,23 @@ export function buildVoiceChain(a, settings = {}) {
       : dnSkipReason,
     skipReason: flags.denoise ? '' : dnSkipReason,
     params: flags.denoise ? [
-      param('Processing Focus', dnFocus, '依底噪頻譜集中位置鎖定需衰減之頻段範圍'),
+      param('Processing Focus', dnFocus, '依底噪頻譜集中位置點選 PR 介面對應圖示按鈕'),
       param('Amount', `${dnAmt}%`, '依底噪超標幅度推算降噪量，保留字尾氣音'),
       param('Output Noise Only', 'False', '僅供試聽濾除雜訊使用，正式輸出務必關閉'),
       param('Gain', `+${dnCompGain} dB`, '補償適度降噪後造成的輕微人聲響度衰減')
     ] : [],
     steps: flags.denoise ? [
       '開啟 Audio Track Mixer → Track 1 Slot 1 掛載 Noise Reduction / Restoration → DeNoise',
-      `Processing Focus 選 ${dnFocus}，Amount 設為 ${dnAmt}%`,
+      `Processing Focus 點選「${dnFocus}」，Amount 設為 ${dnAmt}%，Gain 設為 +${dnCompGain} dB`,
       '確認 Output Noise Only 為 False（未勾選）'
     ] : []
   };
 
-  // Slot 2 · DeEsser
-  const deThrDefault = Math.round((a.kwRms + clipGainDb) - 6);
-  const deFreqHz = a.bands.pkSibilance || 6300;
+  // Slot 2 · DeEsser (PR v26 defaults to Multiband)
+  const deMode = 'Multiband';
+  const deThrDefault = clamp(Math.round((a.kwRms + clipGainDb) - 6), deLim.thresholdMinDb, deLim.thresholdMaxDb);
+  const deFreqHz = clamp(Math.round(a.bands.pkSibilance || 6300), deLim.freqMinHz, deLim.freqMaxHz);
+  const deBwHz = clamp(2000, deLim.bandwidthMinHz, deLim.bandwidthMaxHz);
   const deSkipReason = phaseLimited
     ? '左右聲道負相關低信心，略過 DeEsser 避免誤判頻譜'
     : `5–8kHz 齒音佔比 ${(a.bands.sibilance * 100).toFixed(1)}% 未超標，略過 DeEsser 保留咬字清亮`;
@@ -517,32 +607,33 @@ export function buildVoiceChain(a, settings = {}) {
       : deSkipReason,
     skipReason: flags.deesser ? '' : deSkipReason,
     params: flags.deesser ? [
-      param('Mode', 'Broadband', '寬頻偵測齒音瞬態，維持人聲咬字自然滑順'),
-      param('Threshold', `${deThrDefault} dB`, '已隨前置 Audio Gain 連動調整觸發門檻位置'),
+      param('Mode', deMode, '僅針對齒音頻段壓縮，較 Broadband 自然不悶'),
+      param('Threshold', `${deThrDefault} dB`, '已隨前置 Audio Gain 連動調整並限於 PR 範圍內'),
       param('Center Frequency', `${deFreqHz} Hz`, '對齊 STFT 實測到能量最高的齒音峰值頻率'),
-      param('Bandwidth', '2000 Hz', '涵蓋中文常見摩擦音與氣齒音主要頻寬範圍'),
+      param('Bandwidth', `${deBwHz} Hz`, '涵蓋中文常見摩擦音與氣齒音主要頻寬範圍'),
       param('Output Sibilance Only', 'False', '僅供試聽抓出之齒音，正式混音務必保持關閉')
     ] : [],
     steps: flags.deesser ? [
       'Audio Track Mixer → Track 1 Slot 2 掛載 Amplitude and Compression → DeEsser',
-      `Mode 選 Broadband，Center Frequency 設 ${deFreqHz} Hz、Bandwidth 2000 Hz`,
+      `Mode 選 ${deMode}，Center Frequency 設 ${deFreqHz} Hz、Bandwidth ${deBwHz} Hz`,
       `Threshold 設為 ${deThrDefault} dB，並確認 Output Sibilance Only 為 False`
     ] : []
   };
 
-  // Slot 3 · Dynamics (Strict PR UI order: Compressor -> Threshold -> Ratio -> Attack -> Release -> MakeUp -> AutoGate)
+  // Slot 3 · Dynamics (Strict PR v26 UI order & hard limits: Ratio 1–8, Attack 3–10ms, Release 10–500ms, MakeUp 0–24dB)
   const plrVal = peakToLoudness(a);
   const plrExcess = Math.max(0, plrVal - THRESHOLDS.plrThresholdDb);
   const lraExcess = phaseLimited ? 0 : Math.max(0, a.lra - THRESHOLDS.lraVoiceThresholdDb);
   const effLra = phaseLimited ? 12 : a.lra;
   const effSilent = phaseLimited ? 0.2 : clamp(a.silentRatio ?? 0.2, 0, 0.6);
 
-  const thrDefault = Math.round((a.kwRms + clipGainDb) - 3);
-  const ratioDefault = round1(clamp(1.8 + plrExcess * 0.16 + lraExcess * 0.08, 1.8, 5.0));
-  const attackMsDefault = Math.round(clamp(18 - Math.max(0, plrVal - 12) * 0.6, 6, 18));
-  const releaseMsDefault = Math.round(clamp(105 + effLra * 2.6 + effSilent * 90, 100, 220));
-  const mkDefault = Math.abs(residual) > 0.1 ? residual : 0;
+  const thrDefault = clamp(Math.round((a.kwRms + clipGainDb) - 3), dynLim.thresholdMinDb, dynLim.thresholdMaxDb);
+  const ratioDefault = round1(clamp(1.8 + plrExcess * 0.16 + lraExcess * 0.08, dynLim.ratioMin, dynLim.ratioMax));
+  const attackMsDefault = round1(clamp(10 - Math.max(0, plrVal - 12) * 0.35, 3, dynLim.attackMaxMs));
+  const releaseMsDefault = Math.round(clamp(105 + effLra * 2.6 + effSilent * 90, Math.max(100, dynLim.releaseMinMs), Math.min(280, dynLim.releaseMaxMs)));
+  const mkDefault = round1(clamp(residual, dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
   const allowAutoGate = !phaseLimited && flags.noiseReliable && a.noiseFloor > THRESHOLDS.autoGateNoiseFloorDbfs;
+  const gateThr = clamp(Math.round(a.noiseFloor + 6), dynLim.thresholdMinDb, dynLim.thresholdMaxDb);
   const dynSkipReason = `實測 PLR ${plrVal.toFixed(1)} dB 與句間起伏皆在舒適範圍，略過 Dynamics 保留自然表情`;
 
   const dynamicsFx = {
@@ -561,49 +652,54 @@ export function buildVoiceChain(a, settings = {}) {
     params: flags.dynamics ? [
       param('Compressor', '勾選啟用（On）', '務必勾選 Compressor 區塊才能啟動動態壓縮'),
       param('Threshold', `${thrDefault} dB`, '依前置增益後電平推算，只壓抑過大聲的字句'),
-      param('Ratio', `${ratioDefault.toFixed(1)}:1`, '依 PLR 與 LRA 超標幅度連續推算壓縮比例'),
-      param('Attack', `${attackMsDefault} ms`, '依瞬態尖銳度微調，收斂突波且不吃掉字頭'),
+      param('Ratio', `${ratioDefault.toFixed(1)}:1`, '依 PLR 與 LRA 連續推算並夾限於 1.0–8.0:1'),
+      param('Attack', `${attackMsDefault.toFixed(1)} ms`, '對齊 PR 上限 10 ms 內映射，收斂突波不傷字頭'),
       param('Release', `${releaseMsDefault} ms`, '依停頓密度與動態推算，避免句尾出現抽吸感'),
-      param('MakeUp', `${mkDefault >= 0 ? '+' : ''}${mkDefault.toFixed(1)} dB`, mkDefault !== 0 ? '補足前置 Audio Gain 受限時尚未推足之音量' : '前置增益已對齊目標響度，此處維持零補增益'),
+      param('MakeUp', `+${mkDefault.toFixed(1)} dB`, mkDefault > 0 ? '補足前置受限之增益，並嚴格限於 0–24 dB 內' : '前置增益已對齊或降幅完成，此處維持零補增益'),
       param(
         'AutoGate',
-        allowAutoGate ? `勾選啟用（Threshold ${Math.round(a.noiseFloor + 6)} dB）` : '不勾選（Off）',
+        allowAutoGate ? `勾選啟用（Threshold ${gateThr} dB）` : '不勾選（Off）',
         allowAutoGate ? '停頓底噪偏高，於語句空檔自動收斂環境雜音' : '底噪可控或無明顯停頓，維持關閉避免誤切字尾'
       )
     ] : [],
     steps: flags.dynamics ? [
       'Audio Track Mixer → Track 1 Slot 3 掛載 Amplitude and Compression → Dynamics',
       `確認只勾選「Compressor」（${allowAutoGate ? '並勾選 AutoGate' : 'AutoGate 保持不勾選'}）`,
-      `依序輸入 Threshold ${thrDefault} dB / Ratio ${ratioDefault.toFixed(1)} / Attack ${attackMsDefault} ms / Release ${releaseMsDefault} ms / MakeUp ${mkDefault >= 0 ? '+' : ''}${mkDefault.toFixed(1)} dB`
+      `依序輸入 Threshold ${thrDefault} dB / Ratio ${ratioDefault.toFixed(1)} / Attack ${attackMsDefault.toFixed(1)} ms / Release ${releaseMsDefault} ms / MakeUp +${mkDefault.toFixed(1)} dB`
     ] : []
   };
 
-  // Slot 4 · Parametric Equalizer
+  // Slot 4 · Parametric Equalizer (PR v26 Gain left master, valid HP slopes, H without Q/Width)
   const rumbleExcess = Math.max(0, a.bands.rumble - THRESHOLDS.rumbleVoiceRatio);
   const hpFreqDefault = flags.rumble
-    ? Math.round(clamp((a.bands.pkRumble || 60) + 15 + rumbleExcess * 150, 60, 110) / 5) * 5
+    ? clamp(Math.round(clamp((a.bands.pkRumble || 60) + 15 + rumbleExcess * 150, 60, 110) / 5) * 5, eqLim.freqMinHz, eqLim.freqMaxHz)
     : 0;
+  const hpSlopeDb = pickHpSlope(24);
 
   const mudExcess = Math.max(0, a.bands.lowMid - THRESHOLDS.lowMidVoiceRatio);
   const mudConc = bandConcentration(a.specRatio, 200, 450);
-  const mudGainDefault = flags.muddy ? round1(clamp(-(1.5 + mudExcess * 20), -5.5, -1.5)) : 0;
-  const mudQDefault = round1(clamp(1.1 + mudConc * 0.9, 1.1, 2.0));
-  const mudFreqHz = a.bands.pkMuddy || 315;
+  const mudGainDefault = flags.muddy
+    ? round1(clamp(-(1.5 + mudExcess * 20), Math.max(-5.5, eqLim.gainMinDb), eqLim.gainMaxDb))
+    : 0;
+  const mudQDefault = round1(clamp(1.1 + mudConc * 0.9, Math.max(1.1, eqLim.qMin), Math.min(2.0, eqLim.qMax)));
+  const mudFreqHz = clamp(Math.round(a.bands.pkMuddy || 315), eqLim.freqMinHz, eqLim.freqMaxHz);
 
   const presDeficit = Math.max(0, THRESHOLDS.presenceVoiceMinRatio - a.bands.presence);
   const presConc = bandConcentration(a.specRatio, 2000, 5000);
   const presSibCap = a.bands.sibilance > 0.045 ? 2.5 : 4.5;
   const presGainDefault = flags.dull
-    ? round1(clamp(1.5 + (presDeficit / THRESHOLDS.presenceVoiceMinRatio) * 3.0, 1.5, presSibCap))
+    ? round1(clamp(1.5 + (presDeficit / THRESHOLDS.presenceVoiceMinRatio) * 3.0, 1.5, Math.min(presSibCap, eqLim.gainMaxDb)))
     : 0;
-  const presQDefault = round1(clamp(0.9 + presConc * 0.4, 0.9, 1.3));
-  const presFreqHz = a.bands.pkPresence || 2500;
+  const presQDefault = round1(clamp(0.9 + presConc * 0.4, Math.max(0.9, eqLim.qMin), Math.min(1.3, eqLim.qMax)));
+  const presFreqHz = clamp(Math.round(a.bands.pkPresence || 2500), eqLim.freqMinHz, eqLim.freqMaxHz);
 
   const airMax = getAirGainMax(outFmt);
   const airPurity = clamp((THRESHOLDS.sfmAirMax - (a.sfm8k ?? THRESHOLDS.sfmAirMax)) / THRESHOLDS.sfmAirMax, 0, 1);
+  const airFreqHz = clamp(12000, eqLim.freqMinHz, eqLim.freqMaxHz);
   const airGainDefault = flags.airShelf
-    ? round1(clamp(0.6 + airPurity * (airMax - 0.6), 0.6, airMax))
+    ? round1(clamp(0.6 + airPurity * (airMax - 0.6), 0.6, Math.min(airMax, eqLim.gainMaxDb)))
     : 0;
+  const eqMasterGainDb = round1(clamp(0, eqLim.masterGainMinDb, eqLim.masterGainMaxDb));
 
   const eqProblems = [];
   if (hpFreqDefault >= 30) eqProblems.push(`20–80Hz 隆隆聲需 HP ${hpFreqDefault}Hz`);
@@ -621,7 +717,7 @@ export function buildVoiceChain(a, settings = {}) {
     if (hpFreqDefault >= 30) {
       eqParams.push(param(
         'HP（High-Pass）',
-        `開啟 · ${hpFreqDefault} Hz（-24 dB/Oct）`,
+        `開啟 · ${hpFreqDefault} Hz（-${hpSlopeDb} dB/Oct）`,
         '20–80Hz 低頻過多，濾除風切震動並保留人聲基頻'
       ));
     }
@@ -644,7 +740,7 @@ export function buildVoiceChain(a, settings = {}) {
     if (Math.abs(airGainDefault) >= 0.2) {
       eqParams.push(param(
         'H（High Shelf）',
-        `Frequency 12000 Hz / Gain +${airGainDefault.toFixed(1)} dB`,
+        `Frequency ${airFreqHz} Hz / Gain +${airGainDefault.toFixed(1)} dB`,
         outFmt === 'lossy'
           ? '通過高頻純度檢查並為有損壓縮收斂推升幅度上限'
           : '通過三重高頻安全檢查，溫和提升空氣感與通透度'
@@ -656,7 +752,7 @@ export function buildVoiceChain(a, settings = {}) {
         flags.airBlock
       ));
     }
-    eqParams.push(param('Master Gain', '0.0 dB', '維持整體電平不變，避免影響 Slot 5 限幅門檻'));
+    eqParams.push(param('Gain（左側總增益）', `${eqMasterGainDb.toFixed(1)} dB`, '維持整體電平不變，避免影響 Slot 5 限幅門檻'));
   }
 
   const eqFx = {
@@ -675,12 +771,17 @@ export function buildVoiceChain(a, settings = {}) {
     params: eqParams,
     steps: eqEnabled ? [
       'Audio Track Mixer → Track 1 Slot 4 掛載 Filter and EQ → Parametric Equalizer',
-      '依上表點亮對應的 HP / Band / H 節點並填入 Frequency、Gain 與 Q',
-      '確認右側 Master Gain 維持 0.0 dB'
+      '依上表點亮對應的 HP / Band / H 節點並填入 Frequency、Gain 與 Q（H 僅設頻率與增益）',
+      `確認左側 Gain（左側總增益）維持 ${eqMasterGainDb.toFixed(1)} dB`
     ] : []
   };
 
-  // Slot 5 · Hard Limiter
+  // Slot 5 · Hard Limiter (PR v26 bounds: Look-Ahead 5–20ms -> 7ms, Release 40–200ms -> 100ms)
+  const limMaxAmpDb = round1(clamp(effTp, limLim.maxAmpMinDb, limLim.maxAmpMaxDb));
+  const limInputBoostDb = round1(clamp(0, limLim.inputBoostMinDb, limLim.inputBoostMaxDb));
+  const limLookAheadMs = clamp(7, limLim.lookAheadMinMs, limLim.lookAheadMaxMs);
+  const limReleaseMs = clamp(100, limLim.releaseMinMs, limLim.releaseMaxMs);
+
   const limiterFx = {
     id: 'limiter',
     slot: 'Slot 5',
@@ -690,19 +791,19 @@ export function buildVoiceChain(a, settings = {}) {
     enabled: true,
     status: '建議套用',
     confidence: '中高',
-    why: `為確保輸出符合 ${platform.label} 峰值上限 ${effTp.toFixed(1)} dBTP，最後一槽固定掛載 Hard Limiter 防爆音`,
+    why: `為確保輸出符合 ${platform.label} 峰值上限 ${limMaxAmpDb.toFixed(1)} dBTP，最後一槽固定掛載 Hard Limiter 防爆音`,
     skipReason: '',
     params: [
-      param('Maximum Amplitude', `${effTp.toFixed(1)} dB`, `鎖定 ${platform.label} 安全峰值上限，防止轉檔爆音`),
-      param('Input Boost', '0.0 dB', '電平已由前置與壓縮補足，此處不額外重複推高'),
-      param('Look-ahead Time', '5 ms', '提前 5ms 預讀瞬態波峰，減少硬削波產生之失真'),
-      param('Release Time', '50 ms', '平緩恢復限幅增益，避免人聲出現明顯抽吸感'),
+      param('Maximum Amplitude', `${limMaxAmpDb.toFixed(1)} dB`, `鎖定 ${platform.label} 安全峰值上限，防止轉檔爆音`),
+      param('Input Boost', `${limInputBoostDb.toFixed(1)} dB`, '電平已由前置與壓縮補足，此處不額外重複推高'),
+      param('Look-Ahead Time', `${limLookAheadMs} ms`, '提前 7ms 預讀瞬態波峰，減少硬削波產生之失真'),
+      param('Release Time', `${limReleaseMs} ms`, '平緩恢復限幅增益，避免人聲出現明顯抽吸感'),
       param('Link Channels', a.ch > 1 ? 'True' : 'False', a.ch > 1 ? '立體聲雙軌連動限幅，維持左右聲像平衡不斷裂' : '單聲道素材無需跨聲道連動，保持 False 即可')
     ],
     steps: [
       'Audio Track Mixer → Track 1 Slot 5 掛載 Amplitude and Compression → Hard Limiter',
-      `將 Maximum Amplitude 鎖定為 ${effTp.toFixed(1)} dB，Input Boost 維持 0.0 dB`,
-      `Look-ahead Time 設 5 ms、Release Time 設 50 ms、Link Channels 設 ${a.ch > 1 ? 'True' : 'False'}`
+      `將 Maximum Amplitude 鎖定為 ${limMaxAmpDb.toFixed(1)} dB，Input Boost 維持 ${limInputBoostDb.toFixed(1)} dB`,
+      `Look-Ahead Time 設 ${limLookAheadMs} ms、Release Time 設 ${limReleaseMs} ms、Link Channels 設 ${a.ch > 1 ? 'True' : 'False'}`
     ]
   };
 
@@ -719,9 +820,10 @@ export function buildVoiceChain(a, settings = {}) {
     effectiveSettings: {
       clipGainDb,
       gainCapped,
-      residualGainDb: residual,
-      denoise: { enabled: denoiseFx.enabled, amountPct: dnAmt, focus: dnFocus },
-      deesser: { enabled: deesserFx.enabled, freqHz: deFreqHz, thresholdDb: deThrDefault },
+      prioritizedAudioGain,
+      residualGainDb: mkDefault,
+      denoise: { enabled: denoiseFx.enabled, amountPct: dnAmt, gainDb: dnCompGain, focus: dnFocus },
+      deesser: { enabled: deesserFx.enabled, mode: deMode, freqHz: deFreqHz, bandwidthHz: deBwHz, thresholdDb: deThrDefault },
       dynamics: {
         enabled: dynamicsFx.enabled,
         thresholdDb: thrDefault,
@@ -733,15 +835,24 @@ export function buildVoiceChain(a, settings = {}) {
       eq: {
         enabled: eqFx.enabled,
         hpFreqHz: hpFreqDefault,
+        hpSlopeDb,
         mudFreqHz,
         mudGainDb: mudGainDefault,
         mudQ: mudQDefault,
         presFreqHz,
         presGainDb: presGainDefault,
         presQ: presQDefault,
-        airGainDb: airGainDefault
+        airFreqHz,
+        airGainDb: airGainDefault,
+        masterGainDb: eqMasterGainDb
       },
-      limiter: { enabled: true, ceilingDbtp: effTp },
+      limiter: {
+        enabled: true,
+        ceilingDbtp: limMaxAmpDb,
+        inputBoostDb: limInputBoostDb,
+        lookAheadMs: limLookAheadMs,
+        releaseMs: limReleaseMs
+      },
       targetLufs: tgt
     }
   };
@@ -757,14 +868,30 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
   const cross = fl.crossTrack;
   const hasVoiceBaseline = Boolean(voiceAnalysis);
 
+  const agLim = PR_V26_LIMITS.audioGain;
+  const faderLim = PR_V26_LIMITS.trackFader;
+  const eqLim = PR_V26_LIMITS.parametricEq;
+  const dynLim = PR_V26_LIMITS.dynamics;
+
   const voiceRefLufs = platform.targetLufs;
   const attMid = Math.round((dm.attMin + dm.attMax) / 2);
   const targetBedLufs = round1(voiceRefLufs + attMid);
-  const dialogueFaderDb = round1(clamp(targetBedLufs - a.kwRms, -36, 12));
-  const noSpeechFaderDb = round1(clamp(voiceRefLufs - a.kwRms, -24, 12));
-  const projectedBedTpDb = round1(a.tpDb + dialogueFaderDb);
 
-  // Track Fader (Track 2)
+  const rawDialogueFader = round1(targetBedLufs - a.kwRms);
+  const dialogueFaderDb = round1(clamp(rawDialogueFader, -60, faderLim.maxDb));
+  const dialogueOverflowDb = rawDialogueFader > faderLim.maxDb
+    ? round1(clamp(rawDialogueFader - faderLim.maxDb, 0, agLim.maxDb))
+    : 0;
+
+  const rawNoSpeechFader = round1(voiceRefLufs - a.kwRms);
+  const noSpeechFaderDb = round1(clamp(rawNoSpeechFader, -60, faderLim.maxDb));
+  const noSpeechOverflowDb = rawNoSpeechFader > faderLim.maxDb
+    ? round1(clamp(rawNoSpeechFader - faderLim.maxDb, 0, agLim.maxDb))
+    : 0;
+
+  const projectedBedTpDb = round1(a.tpDb + rawDialogueFader);
+
+  // Track Fader (Track 2, clamped strictly <= +15.0 dB)
   const faderFx = {
     id: 'fader',
     slot: 'Track Fader',
@@ -774,20 +901,26 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
     enabled: true,
     status: '建議套用',
     confidence: hasVoiceBaseline ? '中高' : '中',
-    why: hasVoiceBaseline
-      ? `已對齊步驟 1 人聲目標 ${voiceRefLufs} LUFS（人聲實測 ${voiceAnalysis.kwRms.toFixed(1)} LUFS），BGM 實測 ${a.kwRms.toFixed(1)} LUFS 需拉低 Track Fader 才不會蓋過對白`
-      : `尚未分析步驟 1 人聲，暫依目前目標 ${voiceRefLufs} LUFS 與 BGM 實測 ${a.kwRms.toFixed(1)} LUFS 預估 Track Fader 壓低量`,
+    why: dialogueOverflowDb > 0
+      ? `BGM 實測僅 ${a.kwRms.toFixed(1)} LUFS，推桿已鎖在 PR 上限 +${faderLim.maxDb.toFixed(1)} dB，剩餘 +${dialogueOverflowDb.toFixed(1)} dB 請改用右鍵 Audio Gain 補足`
+      : hasVoiceBaseline
+      ? `已對齊步驟 1 人聲目標 ${voiceRefLufs} LUFS（人聲實測 ${voiceAnalysis.kwRms.toFixed(1)} LUFS），BGM 實測 ${a.kwRms.toFixed(1)} LUFS 需調整 Track Fader 才不會蓋過對白`
+      : `尚未分析步驟 1 人聲，暫依目前目標 ${voiceRefLufs} LUFS 與 BGM 實測 ${a.kwRms.toFixed(1)} LUFS 預估 Track Fader 數值`,
     skipReason: '',
     params: [
       param(
         'Track Fader（有對白時）',
         `${dialogueFaderDb >= 0 ? '+' : ''}${dialogueFaderDb.toFixed(1)} dB`,
-        `將配樂壓至約 ${targetBedLufs.toFixed(1)} LUFS，低於人聲目標 ${Math.abs(attMid)} dB`
+        dialogueOverflowDb > 0
+          ? `達推桿上限 +15 dB，剩餘 +${dialogueOverflowDb.toFixed(1)} dB 請改用右鍵 Audio Gain 補足`
+          : `將配樂壓至約 ${targetBedLufs.toFixed(1)} LUFS，低於人聲目標 ${Math.abs(attMid)} dB`
       ),
       param(
         'Track Fader（無對白空檔參考）',
         `${noSpeechFaderDb >= 0 ? '+' : ''}${noSpeechFaderDb.toFixed(1)} dB`,
-        `僅片頭或純音樂橋段可手動 Keyframe 推回至 ${voiceRefLufs} LUFS`
+        noSpeechOverflowDb > 0
+          ? `達推桿上限 +15 dB，剩餘 +${noSpeechOverflowDb.toFixed(1)} dB 請改用右鍵 Audio Gain 補足`
+          : `僅片頭或純音樂橋段可手動 Keyframe 推回至 ${voiceRefLufs} LUFS`
       ),
       param(
         '目標人聲／配樂落差',
@@ -795,7 +928,7 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
         '依所選影片節奏設定背景墊底音量與人聲分離度'
       ),
       param(
-        '壓低後預估峰值',
+        '調後預估峰值',
         `${projectedBedTpDb.toFixed(1)} dBTP`,
         projectedBedTpDb <= effTp
           ? `低於目標上限 ${effTp.toFixed(1)} dBTP，不需額外掛限幅`
@@ -805,37 +938,41 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
     steps: [
       '開啟 Premiere Pro Audio Track Mixer，找到 BGM 所在軌道（如 Track 2）',
       `將 Track 2 音量推桿（Track Fader）設為 ${dialogueFaderDb >= 0 ? '+' : ''}${dialogueFaderDb.toFixed(1)} dB`,
-      '若不改用 Essential Sound 自動閃避，無需再做額外衰減以免重複壓低'
+      dialogueOverflowDb > 0
+        ? `因已達 PR 推桿上限 +15.0 dB，請右鍵 BGM Clip → Audio Gain 再補足剩餘 +${dialogueOverflowDb.toFixed(1)} dB`
+        : '若不改用 Essential Sound 自動閃避，無需再做額外衰減以免重複壓低'
     ]
   };
 
   // Slot 1 · Parametric Equalizer (HP + Masking EQ)
   const bgmRumbleExcess = Math.max(0, a.bands.rumble - THRESHOLDS.rumbleBgmRatio);
   const hpFreqHz = fl.hp
-    ? Math.round(clamp((a.bands.pkRumble || 50) + bgmRumbleExcess * 140, 40, 100) / 5) * 5
+    ? clamp(Math.round(clamp((a.bands.pkRumble || 50) + bgmRumbleExcess * 140, 40, 100) / 5) * 5, eqLim.freqMinHz, eqLim.freqMaxHz)
     : 0;
+  const hpSlopeDb = pickHpSlope(12);
 
-  const lowMidFreq = cross?.lowMidPeakFc || 350;
-  const vocalFreq = cross?.vocalCorePeakFc || 1600;
+  const lowMidFreq = clamp(Math.round(cross?.lowMidPeakFc || 350), eqLim.freqMinHz, eqLim.freqMaxHz);
+  const vocalFreq = clamp(Math.round(cross?.vocalCorePeakFc || 1600), eqLim.freqMinHz, eqLim.freqMaxHz);
   const lowMidQ = cross
-    ? round1(clamp(1.0 + cross.lowMidConcentration * 0.8, 1.0, 1.8))
-    : round1(clamp(1.0 + bandConcentration(a.specRatio, 200, 450) * 0.6, 1.0, 1.6));
+    ? round1(clamp(1.0 + cross.lowMidConcentration * 0.8, Math.max(1.0, eqLim.qMin), Math.min(1.8, eqLim.qMax)))
+    : round1(clamp(1.0 + bandConcentration(a.specRatio, 200, 450) * 0.6, Math.max(1.0, eqLim.qMin), Math.min(1.6, eqLim.qMax)));
   const vocalQ = cross
-    ? round1(clamp(1.0 + cross.vocalCoreConcentration * 0.8, 1.0, 1.8))
-    : round1(clamp(1.0 + bandConcentration(a.specRatio, 800, 4000) * 0.6, 1.0, 1.6));
+    ? round1(clamp(1.0 + cross.vocalCoreConcentration * 0.8, Math.max(1.0, eqLim.qMin), Math.min(1.8, eqLim.qMax)))
+    : round1(clamp(1.0 + bandConcentration(a.specRatio, 800, 4000) * 0.6, Math.max(1.0, eqLim.qMin), Math.min(1.6, eqLim.qMax)));
 
   const lowMidCutDb = fl.maskLowMid
     ? (cross
-        ? round1(clamp(-(1.5 + Math.max(0, cross.lowMidScore - 0.11) * 18), -5.5, -1.5))
-        : round1(clamp(-(1.5 + Math.max(0, a.bands.lowMid - THRESHOLDS.bgmLowMidMaskRatio) * 15), -4.5, -1.5)))
+        ? round1(clamp(-(1.5 + Math.max(0, cross.lowMidScore - 0.11) * 18), Math.max(-5.5, eqLim.gainMinDb), eqLim.gainMaxDb))
+        : round1(clamp(-(1.5 + Math.max(0, a.bands.lowMid - THRESHOLDS.bgmLowMidMaskRatio) * 15), Math.max(-4.5, eqLim.gainMinDb), eqLim.gainMaxDb)))
     : 0;
   const vocalCutDb = fl.maskMid
     ? (cross
-        ? round1(clamp(-(1.5 + Math.max(0, cross.vocalCoreScore - THRESHOLDS.crossTrackOverlapRatio) * 16), -6.0, -1.5))
-        : round1(clamp(-(1.5 + Math.max(0, a.bands.mid - THRESHOLDS.bgmMidMaskRatio) * 14), -4.5, -1.5)))
+        ? round1(clamp(-(1.5 + Math.max(0, cross.vocalCoreScore - THRESHOLDS.crossTrackOverlapRatio) * 16), Math.max(-6.0, eqLim.gainMinDb), eqLim.gainMaxDb))
+        : round1(clamp(-(1.5 + Math.max(0, a.bands.mid - THRESHOLDS.bgmMidMaskRatio) * 14), Math.max(-4.5, eqLim.gainMinDb), eqLim.gainMaxDb)))
     : (fl.maskeq && !fl.maskLowMid
-        ? round1(clamp(-(1.5 + Math.max(0, a.bands.vocalOverlap - THRESHOLDS.bgmMaskHeuristicRatio) * 12), -4.5, -1.5))
+        ? round1(clamp(-(1.5 + Math.max(0, a.bands.vocalOverlap - THRESHOLDS.bgmMaskHeuristicRatio) * 12), Math.max(-4.5, eqLim.gainMinDb), eqLim.gainMaxDb))
         : 0);
+  const bgmEqMasterGainDb = round1(clamp(0, eqLim.masterGainMinDb, eqLim.masterGainMaxDb));
 
   const bgmEqParts = [];
   if (hpFreqHz >= 30) bgmEqParts.push(`HP ${hpFreqHz}Hz`);
@@ -852,7 +989,7 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
     if (hpFreqHz >= 30) {
       bgmEqParams.push(param(
         'HP（High-Pass）',
-        `開啟 · ${hpFreqHz} Hz（-12 dB/Oct）`,
+        `開啟 · ${hpFreqHz} Hz（-${hpSlopeDb} dB/Oct）`,
         '20–80Hz 次低頻偏重，平緩低切避免與人聲混濁'
       ));
     }
@@ -874,7 +1011,7 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
           : '單軌估算語音頻帶偏滿，保守修讓出對白清晰區'
       ));
     }
-    bgmEqParams.push(param('Master Gain', '0.0 dB', '整體音量由 Track Fader 統一控制，不在此處重複加減'));
+    bgmEqParams.push(param('Gain（左側總增益）', `${bgmEqMasterGainDb.toFixed(1)} dB`, '整體音量由 Track Fader 統一控制，不在此處重複加減'));
   }
 
   const bgmEqFx = {
@@ -896,16 +1033,17 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
     steps: bgmEqEnabled ? [
       'Audio Track Mixer → Track 2 Slot 1 掛載 Parametric Equalizer',
       `依序開啟並輸入 ${bgmEqParts.join('、')}`,
-      'Master Gain 保持 0.0 dB，音壓比例交由 Track Fader 控制'
+      `左側 Gain（左側總增益）保持 ${bgmEqMasterGainDb.toFixed(1)} dB，音壓比例交由 Track Fader 控制`
     ] : []
   };
 
-  // Slot 2 · Dynamics (Optional)
+  // Slot 2 · Dynamics (Optional, clamped to PR v26 Dynamics limits: Attack 5–10ms, Release <= 500ms, MakeUp 0–24dB)
   const bgmLraExcess = phaseLimited ? 0 : Math.max(0, a.lra - THRESHOLDS.lraBgmThresholdDb);
-  const bgmThrDefault = Math.round(a.actRms - 4);
-  const bgmRatioDefault = round1(clamp(1.8 + bgmLraExcess * 0.12, 1.8, 4.0));
-  const bgmAtkDefault = Math.round(clamp(26 - bgmLraExcess * 0.6, 12, 26));
-  const bgmRelDefault = Math.round(clamp(180 + bgmLraExcess * 5, 160, 280));
+  const bgmThrDefault = clamp(Math.round(a.actRms - 4), dynLim.thresholdMinDb, dynLim.thresholdMaxDb);
+  const bgmRatioDefault = round1(clamp(1.8 + bgmLraExcess * 0.12, dynLim.ratioMin, Math.min(4.0, dynLim.ratioMax)));
+  const bgmAtkDefault = round1(clamp(10 - bgmLraExcess * 0.25, 5, dynLim.attackMaxMs));
+  const bgmRelDefault = Math.round(clamp(180 + bgmLraExcess * 5, Math.max(160, dynLim.releaseMinMs), Math.min(350, dynLim.releaseMaxMs)));
+  const bgmMakeUpDb = round1(clamp(0, dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
   const bgmDynEnabled = !phaseLimited && fl.bgmdyn;
   const bgmDynSkipReason = phaseLimited
     ? '左右聲道負相關低信心，略過 BGM 壓縮維持原動態'
@@ -928,14 +1066,14 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
       param('Compressor', '勾選啟用（On）', '勾選壓縮器收斂配樂高潮段與安靜段之間落差'),
       param('Threshold', `${bgmThrDefault} dB`, '依實測有效 RMS 推算，只輕壓過於突出的樂段'),
       param('Ratio', `${bgmRatioDefault.toFixed(1)}:1`, '依 BGM 響度落差連續計算，維持音樂原有張力'),
-      param('Attack', `${bgmAtkDefault} ms`, '保留鼓組與節奏打擊起音，不讓配樂聽起來軟塌'),
+      param('Attack', `${bgmAtkDefault.toFixed(1)} ms`, '於 PR 上限 10 ms 內微調，兼顧節奏起音與收斂'),
       param('Release', `${bgmRelDefault} ms`, '配合樂句自然回彈，避免底層音樂出現抽吸感'),
-      param('MakeUp', '0.0 dB', '整體輸出音量由 Track Fader 精準控制不需補增益')
+      param('MakeUp', `+${bgmMakeUpDb.toFixed(1)} dB`, '整體輸出音量由 Track Fader 精準控制不需補增益')
     ] : [],
     steps: bgmDynEnabled ? [
       'Audio Track Mixer → Track 2 Slot 2 掛載 Amplitude and Compression → Dynamics',
-      `勾選 Compressor，設 Threshold ${bgmThrDefault} dB / Ratio ${bgmRatioDefault.toFixed(1)} / Attack ${bgmAtkDefault} ms / Release ${bgmRelDefault} ms`,
-      'MakeUp 維持 0.0 dB'
+      `勾選 Compressor，設 Threshold ${bgmThrDefault} dB / Ratio ${bgmRatioDefault.toFixed(1)} / Attack ${bgmAtkDefault.toFixed(1)} ms / Release ${bgmRelDefault} ms`,
+      `MakeUp 維持 +${bgmMakeUpDb.toFixed(1)} dB`
     ] : []
   };
 
@@ -952,7 +1090,9 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
       voiceRefLufs,
       targetBedLufs,
       dialogueFaderDb,
+      dialogueOverflowDb,
       noSpeechFaderDb,
+      noSpeechOverflowDb,
       projectedBedTpDb,
       attMid,
       dm
@@ -962,26 +1102,31 @@ export function buildBgmChain(a, settings = {}, voiceAnalysis = null) {
     effectiveSettings: {
       fader: {
         dialogueFaderDb,
+        dialogueOverflowDb,
         noSpeechFaderDb,
+        noSpeechOverflowDb,
         targetBedLufs,
         voiceRefLufs
       },
       bgmeq: {
         enabled: bgmEqFx.enabled,
         hpFreqHz,
+        hpSlopeDb,
         lowMidFreqHz: lowMidFreq,
         lowMidCutDb,
         lowMidQ,
         vocalFreqHz: vocalFreq,
         vocalCutDb,
-        vocalQ
+        vocalQ,
+        masterGainDb: bgmEqMasterGainDb
       },
       bgmdyn: {
         enabled: bgmDynFx.enabled,
         thresholdDb: bgmThrDefault,
         ratio: bgmRatioDefault,
         attackMs: bgmAtkDefault,
-        releaseMs: bgmRelDefault
+        releaseMs: bgmRelDefault,
+        makeUpDb: bgmMakeUpDb
       }
     }
   };
@@ -996,7 +1141,7 @@ export function buildEssentialSoundDuckPlan(va, ba, settings = {}) {
   const relMid = Math.round((dm.relMin + dm.relMax) / 2);
 
   const voiceRefLufs = platform.targetLufs;
-  const bgmBaseGainDb = round1(voiceRefLufs - ba.kwRms);
+  const bgmBaseGainDb = round1(clamp(voiceRefLufs - ba.kwRms, PR_V26_LIMITS.audioGain.minDb, PR_V26_LIMITS.audioGain.maxDb));
   const duckAmountDb = attMid;
   const targetBgmNoSpeech = round1(voiceRefLufs);
   const duckedBgmLufs = round1(targetBgmNoSpeech + duckAmountDb);

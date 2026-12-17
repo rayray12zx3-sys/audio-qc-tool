@@ -35,7 +35,7 @@ async function chooseTrackWithKeyboard(page, trackId, file) {
   await chooser.setFiles(file);
 }
 
-test('v0.5.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
+test('v0.5.1 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
   const errors = [];
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -43,7 +43,7 @@ test('v0.5.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    await expect(page.locator('#versionBadge')).toContainText('v0.5.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.5.1');
     await expect(page.locator('#platformSel')).toHaveValue('company_loud');
     await expect(page.locator('#rDisp')).toContainText('-14 LUFS');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
@@ -73,6 +73,9 @@ test('v0.5.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   await expect(page.locator('#chain-bgm .chain-arr')).toHaveCount(2);
   await expect(page.locator('#res-voice .fxcard-skipped')).toHaveCount(1);
   await expect(page.locator('#res-voice .btn-copy-fx').first()).toBeVisible();
+  await expect(page.locator('#fx-voice-deesser table.p')).toContainText('Multiband');
+  await expect(page.locator('#fx-voice-eq table.p')).toContainText('Gain（左側總增益）');
+  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('Look-Ahead Time');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
   await page.locator('#copyBtn').click();
