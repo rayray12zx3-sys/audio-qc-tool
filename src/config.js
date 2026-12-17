@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 export const APP_UPDATED_AT = '2026-12-17';
 
 export const PR_V26_LIMITS = {
@@ -125,6 +125,35 @@ export const PLATFORM_PRESETS = {
   podcast:         { key: 'podcast',         label: 'Spoken / Podcast',     targetLufs: -16, targetTp: -1.0 },
   custom:          { key: 'custom',          label: '進階自訂',              targetLufs: -16, targetTp: -3.0 }
 };
+
+export const DEFAULT_QC_MODE = 'mix';
+
+export const QC_MODES = {
+  mix: {
+    key: 'mix',
+    label: '人聲＋BGM 最終混音',
+    shortLabel: '最終混音 (mix)',
+    lufsPassTol: 1.5,
+    lufsWarnTol: 3.0
+  },
+  voice: {
+    key: 'voice',
+    label: '單獨人聲成品',
+    shortLabel: '單獨人聲 (voice)',
+    lufsPassTol: 1.5,
+    lufsWarnTol: 3.0
+  },
+  bgm: {
+    key: 'bgm',
+    label: '單獨 BGM 成品',
+    shortLabel: '單獨 BGM (bgm)',
+    lufsPassTol: 2.0,
+    lufsWarnTol: 4.0
+  }
+};
+
+export const CALIBRATION_LOG_KEY = 'audio_qc_calibration_log_v1';
+export const CALIBRATION_LOG_MAX = 50;
 
 export const DUCK_MATRIX = {
   vlog:    { key: 'vlog',    label: 'Vlog / 一般企業片',     attMin: -20, attMax: -15, atkMin: 10, atkMax: 30, relMin: 250, relMax: 400 },

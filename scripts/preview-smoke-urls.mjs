@@ -5,6 +5,7 @@ const states = [
   ['Voice result', `${baseUrl}?preview=voice`, 'Voice tab active; voice result visible; copy report enabled.'],
   ['BGM result', `${baseUrl}?preview=bgm`, 'BGM tab active; preview-bgm.wav visible; copy report enabled.'],
   ['Both results', `${baseUrl}?preview=both`, 'Voice and BGM data present; mix section visible; copy report enabled.'],
+  ['Step 3 QC & Calibration Log', `${baseUrl}?preview=qc`, 'Step 3 3-mode QC lights, PR remediation, before/after comparison, and calibration log controls visible.'],
   ['Voice error', `${baseUrl}?preview=error-voice`, 'Voice tab active; error state visible; copy report disabled.'],
   ['BGM error', `${baseUrl}?preview=error-bgm`, 'BGM tab active; error state visible; copy report disabled.'],
   ['Loading', `${baseUrl}?preview=loading`, 'Loading overlay visible; no completed report treated as ready.'],

@@ -3,10 +3,12 @@ import {
   APP_VERSION,
   BGM_CHAIN_ORDER,
   DEFAULT_PLATFORM_KEY,
+  DEFAULT_QC_MODE,
   DENOISE_FOCUS_BUTTONS,
   DUCK_MATRIX,
   PLATFORM_PRESETS,
   PR_V26_LIMITS,
+  QC_MODES,
   SAFE_MODE_CAPS,
   T3,
   THRESHOLDS,
@@ -1209,14 +1211,32 @@ export function buildEssentialSoundDuckPlan(va, ba, settings = {}) {
 
 export const buildMixPlan = buildEssentialSoundDuckPlan;
 
-// ===== Step 3: Delivery QC Traffic-Light Verification & Before/After Reconciliation =====
+// ===== Step 3: Delivery QC 3-Mode Verification, PR v26 Remediation & Before/After Reconciliation =====
 const round2 = v => Math.round(v * 100) / 100;
+const formatSignedDb = v => `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
 
-export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = null) {
+export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
   if (!qcAnalysis) return null;
+  let voiceAnalysis = null;
+  let bgmAnalysis = null;
+  if (refs && typeof refs === 'object') {
+    if ('kwRms' in refs || 'tpDb' in refs) {
+      voiceAnalysis = refs;
+    } else {
+      voiceAnalysis = refs.voice || null;
+      bgmAnalysis = refs.bgm || null;
+    }
+  }
+
+  const qcMode = QC_MODES[settings.qcMode] ? settings.qcMode : DEFAULT_QC_MODE;
+  const modeCfg = QC_MODES[qcMode];
   const platform = settings.platform || PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY];
   const outFmt = settings.outFmt || 'wav';
-  const targetLufs = platform.targetLufs;
+  const dm = DUCK_MATRIX[settings.duckType] || DUCK_MATRIX.vlog;
+  const attMid = Math.round((dm.attMin + dm.attMax) / 2);
+  const programTargetLufs = platform.targetLufs;
+  const bgmDuckOffsetDb = qcMode === 'bgm' ? attMid : null;
+  const targetLufs = qcMode === 'bgm' ? round1(programTargetLufs + attMid) : programTargetLufs;
   const targetTp = getEffectiveTp(platform, outFmt);
 
   // Light 1: True Peak ceiling
@@ -1239,7 +1259,9 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
       level: 'warn',
       badge: '警戒',
       valueText: `${qcAnalysis.tpDb.toFixed(1)} dBTP`,
-      detail: `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議將 Slot 5 Hard Limiter Maximum Amplitude 再下調 ${cutDb.toFixed(1)} dB。`
+      detail: qcMode === 'mix'
+        ? `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議於 Master 總軌掛載 Hard Limiter（Maximum Amplitude ${targetTp.toFixed(1)} dB）。`
+        : `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議將 Hard Limiter Maximum Amplitude 再下調 ${cutDb.toFixed(1)} dB。`
     };
   } else {
     const cutDb = round1(tpOver + 0.2);
@@ -1249,46 +1271,54 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
       level: 'fail',
       badge: 'FAIL',
       valueText: `${qcAnalysis.tpDb.toFixed(1)} dBTP`,
-      detail: `超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議再降至少 ${cutDb.toFixed(1)} dB，並確認 Hard Limiter 位於最後一槽且輸出無額外推升。`
+      detail: qcMode === 'mix'
+        ? `超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），請於 Master 總軌最後一槽掛載 Hard Limiter（${targetTp.toFixed(1)} dB）壓住總輸出峰值。`
+        : `超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議再降至少 ${cutDb.toFixed(1)} dB，並確認 Hard Limiter 位於最後一槽且輸出無額外推升。`
     };
   }
 
-  // Light 2: Integrated LUFS target alignment
+  // Light 2: Integrated LUFS target alignment (mode-specific tolerances & BGM duck target)
   const lufsDiff = round2((qcAnalysis.kwRms ?? -70) - targetLufs);
   const absDiff = Math.abs(lufsDiff);
   const signedDiffStr = `${lufsDiff >= 0 ? '+' : ''}${lufsDiff.toFixed(1)} dB`;
+  const targetLabelFull = qcMode === 'bgm'
+    ? `有對白墊底目標 ${targetLufs.toFixed(1)} LUFS（${programTargetLufs} ${attMid} dB，${dm.label}）`
+    : `${platform.label} 目標 ${targetLufs.toFixed(1)} LUFS`;
+
   let loudnessLight;
-  if (absDiff <= 1.5) {
+  if (absDiff <= modeCfg.lufsPassTol) {
     loudnessLight = {
       id: 'loudness',
-      title: '整體響度（Integrated LUFS）',
+      title: qcMode === 'bgm' ? '墊底響度（有對白目標 LUFS）' : '整體響度（Integrated LUFS）',
       level: 'pass',
       badge: 'PASS',
       valueText: `${qcAnalysis.kwRms.toFixed(1)} LUFS`,
-      detail: `符合 ${platform.label} 目標 ${targetLufs} LUFS（誤差 ${signedDiffStr}，落於 ±1.5 LU 容許區間內）。`
+      detail: `符合${targetLabelFull}（誤差 ${signedDiffStr}，落於 ±${modeCfg.lufsPassTol.toFixed(1)} LU 容許區間內）。`
     };
-  } else if (absDiff <= 3.0) {
+  } else if (absDiff <= modeCfg.lufsWarnTol) {
     const dirWord = lufsDiff > 0 ? '偏大' : '偏小';
-    const fixHint = lufsDiff > 0
-      ? `需降低約 ${absDiff.toFixed(1)} dB`
-      : `需補足約 ${absDiff.toFixed(1)} dB`;
+    const fixHint = lufsDiff > 0 ? `需降低約 ${absDiff.toFixed(1)} dB` : `需補足約 ${absDiff.toFixed(1)} dB`;
     loudnessLight = {
       id: 'loudness',
-      title: '整體響度（Integrated LUFS）',
+      title: qcMode === 'bgm' ? '墊底響度（有對白目標 LUFS）' : '整體響度（Integrated LUFS）',
       level: 'warn',
       badge: dirWord,
       valueText: `${qcAnalysis.kwRms.toFixed(1)} LUFS`,
-      detail: `距離目標 ${targetLufs} LUFS ${dirWord} ${absDiff.toFixed(1)} dB（誤差 ${signedDiffStr}），建議調整前置 Audio Gain 或 MakeUp（${fixHint}）。`
+      detail: qcMode === 'bgm'
+        ? `距離${targetLabelFull} ${dirWord} ${absDiff.toFixed(1)} dB（誤差 ${signedDiffStr}），請微調 Track 2 Fader（${fixHint}）。`
+        : `距離目標 ${targetLufs.toFixed(1)} LUFS ${dirWord} ${absDiff.toFixed(1)} dB（誤差 ${signedDiffStr}），建議調整前置增益（${fixHint}）。`
     };
   } else {
     const dirWord = lufsDiff > 0 ? '高於目標' : '低於目標';
     loudnessLight = {
       id: 'loudness',
-      title: '整體響度（Integrated LUFS）',
+      title: qcMode === 'bgm' ? '墊底響度（有對白目標 LUFS）' : '整體響度（Integrated LUFS）',
       level: 'fail',
       badge: 'FAIL',
       valueText: `${qcAnalysis.kwRms.toFixed(1)} LUFS`,
-      detail: `與目標 ${targetLufs} LUFS 落差達 ${absDiff.toFixed(1)} dB（${dirWord}，誤差 ${signedDiffStr}），請檢查 Audio Gain、Dynamics MakeUp 與 PR 匯出軌道音量設定。`
+      detail: qcMode === 'bgm'
+        ? `與${targetLabelFull}落差達 ${absDiff.toFixed(1)} dB（${dirWord}，誤差 ${signedDiffStr}），請依下方 Track 2 Fader 建議調整避免壓過人聲或完全消失。`
+        : `與目標 ${targetLufs.toFixed(1)} LUFS 落差達 ${absDiff.toFixed(1)} dB（${dirWord}，誤差 ${signedDiffStr}），請依下方 PR 補救建議調整。`
     };
   }
 
@@ -1303,7 +1333,9 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
       level: 'warn',
       badge: '起伏偏寬',
       valueText: `${lraVal.toFixed(1)} LU`,
-      detail: `成品 LRA 達 ${lraVal.toFixed(1)} LU（> 15 LU），句間或段落大小聲仍偏寬，建議剪開偏小聲段落微補 Clip Gain 或確認 Compressor 已啟用。`
+      detail: qcMode === 'bgm'
+        ? `BGM 成品 LRA 達 ${lraVal.toFixed(1)} LU（> 15 LU），樂段高低潮落差偏大，建議開啟 Track 2 Slot 2 Dynamics 收斂起伏。`
+        : `成品 LRA 達 ${lraVal.toFixed(1)} LU（> 15 LU），句間或段落大小聲仍偏寬，建議剪開偏小聲段落單獨補 Clip Gain。`
     };
   } else if (durVal >= 3.1 && lraVal < 3 && qcAnalysis.tpDb >= targetTp - 1.0) {
     dynamicsLight = {
@@ -1312,7 +1344,7 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
       level: 'warn',
       badge: '過度壓扁',
       valueText: `${lraVal.toFixed(1)} LU`,
-      detail: `成品 LRA 僅 ${lraVal.toFixed(1)} LU（< 3 LU）且峰值緊貼天花板 ${targetTp.toFixed(1)} dBTP，可能有過度壓縮或限幅吃重感，建議減輕前置推力或降低 Ratio。`
+      detail: `成品 LRA 僅 ${lraVal.toFixed(1)} LU（< 3 LU）且峰值緊貼天花板 ${targetTp.toFixed(1)} dBTP，可能有過度壓縮或限幅吃重感，建議放寬 Dynamics Ratio 與 Threshold。`
     };
   } else {
     dynamicsLight = {
@@ -1337,37 +1369,232 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
     overall = { level: 'pass', label: '綠燈 PASS · 符合交片規範' };
   }
 
-  // Optional Before vs After reconciliation table when Step 1 Voice has been analyzed
-  let comparison = null;
-  if (voiceAnalysis) {
-    const dLufs = round1(qcAnalysis.kwRms - voiceAnalysis.kwRms);
-    const dTp = round1(qcAnalysis.tpDb - voiceAnalysis.tpDb);
-    const dLra = round1(qcAnalysis.lra - voiceAnalysis.lra);
-    const vLowMidPct = (voiceAnalysis.bands?.lowMid || 0) * 100;
-    const qLowMidPct = (qcAnalysis.bands?.lowMid || 0) * 100;
-    const dLowMidPct = round1(qLowMidPct - vLowMidPct);
-    const vSibPct = (voiceAnalysis.bands?.sibilance || 0) * 100;
-    const qSibPct = (qcAnalysis.bands?.sibilance || 0) * 100;
-    const dSibPct = round1(qSibPct - vSibPct);
-    const dNoise = round1(qcAnalysis.noiseFloor - voiceAnalysis.noiseFloor);
-    const fmtDelta = (v, unit) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} ${unit}`;
+  // PR v26 real-time remediation suggestions (all clamped strictly within PR_V26_LIMITS)
+  const remediationItems = [];
+  if (peakLight.level !== 'pass') {
+    const limLim = PR_V26_LIMITS.hardLimiter;
+    const limAmp = round1(clamp(targetTp, limLim.maxAmpMinDb, limLim.maxAmpMaxDb));
+    const limBoost = round1(clamp(0, limLim.inputBoostMinDb, limLim.inputBoostMaxDb));
+    const limLook = clamp(7, limLim.lookAheadMinMs, limLim.lookAheadMaxMs);
+    const limRel = clamp(100, limLim.releaseMinMs, limLim.releaseMaxMs);
+    const linkVal = (qcAnalysis.ch ?? 2) > 1 ? 'True' : 'False';
+    remediationItems.push({
+      id: 'remedy-peak',
+      severity: peakLight.level,
+      target: 'PR Master 總軌（Mix Track）',
+      effectName: 'Master 總軌 · Hard Limiter（立即壓住超標峰值）',
+      why: `實測 True Peak ${qcAnalysis.tpDb.toFixed(1)} dBTP 超出目標上限 +${tpOver.toFixed(2)} dB（上限 ${targetTp.toFixed(1)} dBTP），請在 Master 總軌最後一槽掛載 Hard Limiter。`,
+      params: [
+        param('Maximum Amplitude', `${limAmp.toFixed(1)} dB`, `直接鎖死目標天花板，修正 +${tpOver.toFixed(2)} dB 超標風險`),
+        param('Input Boost', `${limBoost.toFixed(1)} dB`, '僅做峰值削波防護，維持 0.0 dB 不再推升總量'),
+        param('Look-Ahead Time', `${limLook} ms`, '符合 PR v26 5–20 ms 區間，預讀瞬態波峰減低失真'),
+        param('Release Time', `${limRel} ms`, '符合 PR v26 40–200 ms 區間，避免總軌限幅抽吸'),
+        param('Link Channels', linkVal, linkVal === 'True' ? '立體聲雙軌連動限幅，維持左右平衡' : '單聲道維持 False')
+      ],
+      numericValues: {
+        ceilingDbtp: limAmp,
+        inputBoostDb: limBoost,
+        lookAheadMs: limLook,
+        releaseMs: limRel,
+        tpOverDb: tpOver
+      }
+    });
+  }
 
-    const rows = [
+  if (loudnessLight.level !== 'pass') {
+    const agLim = PR_V26_LIMITS.audioGain;
+    const faderLim = PR_V26_LIMITS.trackFader;
+    const dynLim = PR_V26_LIMITS.dynamics;
+    const rawAdjDb = round1(-lufsDiff);
+
+    if (qcMode === 'voice') {
+      const adjDb = round1(clamp(rawAdjDb, agLim.minDb, agLim.maxDb));
+      const makeUpAltDb = rawAdjDb > 0 ? round1(clamp(rawAdjDb, dynLim.makeUpMinDb, dynLim.makeUpMaxDb)) : 0;
+      const clampedNote = adjDb !== rawAdjDb ? `（已夾限於 PR 上下限 ±96.0 dB）` : '';
+      remediationItems.push({
+        id: 'remedy-loudness',
+        severity: loudnessLight.level,
+        target: 'Track 1（人聲軌）',
+        effectName: `Track 1 · Audio Gain 補救微調（${formatSignedDb(adjDb)}）`,
+        why: `單獨人聲實測 ${qcAnalysis.kwRms.toFixed(1)} LUFS，需調整 ${formatSignedDb(adjDb)} 以對齊 ${targetLufs.toFixed(1)} LUFS${clampedNote}。`,
+        params: [
+          param('Track 1 Audio Gain (Adjust Gain by)', formatSignedDb(adjDb), `直接在人聲 Clip 上${adjDb >= 0 ? '再補' : '再降'} ${Math.abs(adjDb).toFixed(1)} dB`),
+          param(
+            'Slot 3 Dynamics MakeUp（擇一替代）',
+            rawAdjDb > 0 ? formatSignedDb(makeUpAltDb) : '維持 0.0 dB（不可為負）',
+            rawAdjDb > dynLim.makeUpMaxDb
+              ? 'MakeUp 上限僅 +24.0 dB，大缺口建議由前置 Audio Gain 補足'
+              : rawAdjDb > 0
+              ? '若不想改 Clip Gain，可在 Compressor MakeUp 加同等數值（需掛 Slot 5 Limiter）'
+              : 'PR MakeUp 下限為 0 dB，要降音量請直接調低 Audio Gain'
+          )
+        ],
+        numericValues: {
+          audioGainDeltaDb: adjDb,
+          makeUpAltDb
+        }
+      });
+    } else if (qcMode === 'bgm') {
+      const faderAdjDb = round1(clamp(rawAdjDb, -60, faderLim.maxDb));
+      const overflowAudioGainDb = rawAdjDb > faderLim.maxDb
+        ? round1(clamp(rawAdjDb - faderLim.maxDb, 0, agLim.maxDb))
+        : 0;
+      const bgmParams = [
+        param(
+          'Track 2 Track Fader（相對目前推桿位置）',
+          formatSignedDb(faderAdjDb),
+          overflowAudioGainDb > 0
+            ? `已達 PR Track Fader 上限 +15.0 dB，剩餘 +${overflowAudioGainDb.toFixed(1)} dB 請改用右鍵 Audio Gain 補足`
+            : `於目前 Track 2 Fader 刻度再${faderAdjDb >= 0 ? '推高' : '拉低'} ${Math.abs(faderAdjDb).toFixed(1)} dB`
+        )
+      ];
+      if (overflowAudioGainDb > 0) {
+        bgmParams.push(
+          param(
+            'Track 2 Clip 右鍵 Audio Gain（補足餘額）',
+            `+${overflowAudioGainDb.toFixed(1)} dB`,
+            '因 Track Fader 最大僅支援 +15.0 dB，剩餘增益改從 Clip Audio Gain 補齊'
+          )
+        );
+      }
+      remediationItems.push({
+        id: 'remedy-loudness',
+        severity: loudnessLight.level,
+        target: 'Track 2（BGM 軌）',
+        effectName: `Track 2 · Track Fader 補救微調（${formatSignedDb(faderAdjDb)}）`,
+        why: `單獨 BGM 實測 ${qcAnalysis.kwRms.toFixed(1)} LUFS，對齊有對白墊底目標 ${targetLufs.toFixed(1)} LUFS 需調整 ${formatSignedDb(rawAdjDb)}。`,
+        params: bgmParams,
+        numericValues: {
+          trackFaderDeltaDb: faderAdjDb,
+          audioGainOverflowDb: overflowAudioGainDb
+        }
+      });
+    } else {
+      const trackDeltaDb = round1(clamp(rawAdjDb, -60, faderLim.maxDb));
+      const overflowAudioGainDb = rawAdjDb > faderLim.maxDb
+        ? round1(clamp(rawAdjDb - faderLim.maxDb, 0, agLim.maxDb))
+        : 0;
+      const voiceSoloDeltaDb = round1(clamp(rawAdjDb, agLim.minDb, agLim.maxDb));
+      const mixParams = [
+        param(
+          'Track 1 ＋ Track 2 等量微調',
+          formatSignedDb(trackDeltaDb),
+          overflowAudioGainDb > 0
+            ? `推桿上限為 +15.0 dB，兩軌推桿滿額後剩餘 +${overflowAudioGainDb.toFixed(1)} dB 請改用右鍵 Audio Gain 補足`
+            : `兩軌同時調整 ${formatSignedDb(trackDeltaDb)}，可維持原本人聲與配樂比例`
+        ),
+        param(
+          '或僅調整 Track 1（Audio Gain）',
+          formatSignedDb(voiceSoloDeltaDb),
+          '若僅需校正人聲主體音量，直接增減 Track 1 前置 Audio Gain 即可'
+        )
+      ];
+      remediationItems.push({
+        id: 'remedy-loudness',
+        severity: loudnessLight.level,
+        target: 'Track 1 / Track 2 混音平衡',
+        effectName: `最終混音整體補救微調（${formatSignedDb(trackDeltaDb)}）`,
+        why: `混音實測 ${qcAnalysis.kwRms.toFixed(1)} LUFS 與目標 ${targetLufs.toFixed(1)} LUFS 落差 ${signedDiffStr}，需對成品微調 ${formatSignedDb(rawAdjDb)}。`,
+        params: mixParams,
+        numericValues: {
+          trackDeltaDb,
+          audioGainOverflowDb: overflowAudioGainDb,
+          voiceSoloDeltaDb
+        }
+      });
+    }
+  }
+
+  if (dynamicsLight.level !== 'pass') {
+    const dynLim = PR_V26_LIMITS.dynamics;
+    if (lraVal > 15) {
+      if (qcMode === 'bgm') {
+        const bgmRatio = round1(clamp(2.5, dynLim.ratioMin, dynLim.ratioMax));
+        const bgmAtk = round1(clamp(8.0, 3, dynLim.attackMaxMs));
+        const bgmRel = clamp(220, dynLim.releaseMinMs, dynLim.releaseMaxMs);
+        const bgmMk = round1(clamp(0, dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
+        remediationItems.push({
+          id: 'remedy-dynamics',
+          severity: 'warn',
+          target: 'Track 2（BGM Slot 2）',
+          effectName: 'Track 2 Slot 2 · 啟用 Dynamics 收斂 BGM 起伏',
+          why: `BGM 成品 LRA 達 ${lraVal.toFixed(1)} LU（> 15 LU），配樂高低潮落差過大容易時隱時現。`,
+          params: [
+            param('Compressor / Ratio', `${bgmRatio.toFixed(1)}:1`, '溫和收斂配樂高潮突波，避免吵到人聲'),
+            param('Attack / Release', `${bgmAtk.toFixed(1)} ms / ${bgmRel} ms`, '貼合 PR v26 上限並保持樂句流暢'),
+            param('MakeUp', `+${bgmMk.toFixed(1)} dB`, '維持 0 dB，整體音量由 Track Fader 控制')
+          ],
+          numericValues: {
+            bgmRatio,
+            bgmAttackMs: bgmAtk,
+            bgmReleaseMs: bgmRel,
+            bgmMakeUpDb: bgmMk
+          }
+        });
+      } else {
+        remediationItems.push({
+          id: 'remedy-dynamics',
+          severity: 'warn',
+          target: '時間軸人聲 Clip',
+          effectName: '時間軸 Clip Gain 分段拉齊後再重新匯出',
+          why: `成品 LRA 達 ${lraVal.toFixed(1)} LU（> 15 LU），單靠整軌壓縮易讓大聲段過壓、小聲段仍不清楚。`,
+          params: [
+            param('剪輯分段處理', '剪開明顯偏小／偏大段落', '在時間軸先對偏小段 Clip Gain 補 +3 至 +5 dB，再套用混音槽位')
+          ],
+          numericValues: {}
+        });
+      }
+    } else {
+      const relaxedRatio = round1(clamp(2.2, dynLim.ratioMin, dynLim.ratioMax));
+      const thrShiftDb = 3.0;
+      remediationItems.push({
+        id: 'remedy-dynamics',
+        severity: 'warn',
+        target: 'Track 1 Slot 3（Dynamics）',
+        effectName: '放寬 Track 1 Dynamics 壓縮強度（解救過度壓扁）',
+        why: `成品 LRA 僅 ${lraVal.toFixed(1)} LU 且峰值緊貼天花板，人聲動態過扁易產生抽吸壓迫感。`,
+        params: [
+          param('Ratio', `${relaxedRatio.toFixed(1)}:1`, '下調壓縮比以恢復句間呼吸與自然重音起伏'),
+          param('Threshold', `現值調高 +${thrShiftDb.toFixed(1)} dB`, '將門檻往上調 3 dB，只壓最尖銳的字句')
+        ],
+        numericValues: {
+          ratio: relaxedRatio,
+          thresholdRaiseDb: thrShiftDb
+        }
+      });
+    }
+  }
+
+  const remediation = remediationItems.length === 0
+    ? { allPass: true, summary: '已達交片標準，無需額外補救', items: [] }
+    : {
+        allPass: false,
+        summary: `依 ${modeCfg.shortLabel} 複檢結果產生 ${remediationItems.length} 項 PR v26 即時補救微調建議（數值均在 PR 合法範圍內）：`,
+        items: remediationItems
+      };
+
+  // Mode-specific Before vs After comparison table
+  const fmtDelta = (v, unit) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} ${unit}`;
+  const buildCoreMetricRows = (beforeAnalysis, statusTargets) => {
+    const dLufs = round1(qcAnalysis.kwRms - beforeAnalysis.kwRms);
+    const dTp = round1(qcAnalysis.tpDb - beforeAnalysis.tpDb);
+    const dLra = round1(qcAnalysis.lra - beforeAnalysis.lra);
+    return [
       {
         id: 'lufs',
         metric: 'Integrated LUFS',
-        before: `${voiceAnalysis.kwRms.toFixed(1)} LUFS`,
+        before: `${beforeAnalysis.kwRms.toFixed(1)} LUFS`,
         after: `${qcAnalysis.kwRms.toFixed(1)} LUFS`,
         delta: fmtDelta(dLufs, 'LU'),
         status: loudnessLight.level === 'pass'
-          ? `已對齊 ${targetLufs} LUFS 目標`
+          ? `已對齊 ${statusTargets} 目標`
           : `距目標差 ${signedDiffStr}`,
         statusLevel: loudnessLight.level
       },
       {
         id: 'tp',
         metric: 'True Peak (dBTP)',
-        before: `${voiceAnalysis.tpDb.toFixed(1)} dBTP`,
+        before: `${beforeAnalysis.tpDb.toFixed(1)} dBTP`,
         after: `${qcAnalysis.tpDb.toFixed(1)} dBTP`,
         delta: fmtDelta(dTp, 'dB'),
         status: peakLight.level === 'pass'
@@ -1378,74 +1605,192 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, voiceAnalysis = nu
       {
         id: 'lra',
         metric: 'LRA 動態範圍 (LU)',
-        before: `${voiceAnalysis.lra.toFixed(1)} LU`,
+        before: `${beforeAnalysis.lra.toFixed(1)} LU`,
         after: `${qcAnalysis.lra.toFixed(1)} LU`,
         delta: fmtDelta(dLra, 'LU'),
         status: dynamicsLight.level === 'pass'
           ? '動態受控自然'
           : dynamicsLight.badge,
         statusLevel: dynamicsLight.level
-      },
-      {
-        id: 'lowMid',
-        metric: '中低頻濁厚佔比 (200–400Hz)',
-        before: `${vLowMidPct.toFixed(1)}%`,
-        after: `${qLowMidPct.toFixed(1)}%`,
-        delta: fmtDelta(dLowMidPct, '%'),
-        status: !monoDerivedReliable(qcAnalysis) || !monoDerivedReliable(voiceAnalysis)
-          ? '相位負相關僅供參考'
-          : vLowMidPct > THRESHOLDS.lowMidVoiceRatio * 100
-          ? (dLowMidPct < -0.5 ? '濁厚佔比已收斂' : '若僅純人聲可再微修 200–400Hz')
-          : '維持正常區間',
-        statusLevel: (!monoDerivedReliable(qcAnalysis) || !monoDerivedReliable(voiceAnalysis))
-          ? 'muted'
-          : (vLowMidPct > THRESHOLDS.lowMidVoiceRatio * 100 && dLowMidPct >= -0.5) ? 'warn' : 'pass'
-      },
-      {
-        id: 'sibilance',
-        metric: '5–8kHz 齒音佔比',
-        before: `${vSibPct.toFixed(1)}%`,
-        after: `${qSibPct.toFixed(1)}%`,
-        delta: fmtDelta(dSibPct, '%'),
-        status: !monoDerivedReliable(qcAnalysis) || !monoDerivedReliable(voiceAnalysis)
-          ? '相位負相關僅供參考'
-          : qSibPct <= THRESHOLDS.sibilanceRatio * 100
-          ? '落於齒音安全區間'
-          : (dSibPct < -0.5 ? '齒音已較原音收斂' : '齒音仍偏高，可微降 DeEsser Threshold'),
-        statusLevel: (!monoDerivedReliable(qcAnalysis) || !monoDerivedReliable(voiceAnalysis))
-          ? 'muted'
-          : (qSibPct > THRESHOLDS.sibilanceRatio * 100 && dSibPct >= -0.5) ? 'warn' : 'pass'
-      },
-      {
-        id: 'noise',
-        metric: '底噪 proxy（第 10 百分位）',
-        before: `${voiceAnalysis.noiseFloor.toFixed(1)} dBFS`,
-        after: `${qcAnalysis.noiseFloor.toFixed(1)} dBFS`,
-        delta: fmtDelta(dNoise, 'dB'),
-        status: (voiceAnalysis.noiseFloorReliable === false || qcAnalysis.noiseFloorReliable === false)
-          ? '缺純停頓或含配樂，僅供參考'
-          : (qcAnalysis.noiseFloor <= THRESHOLDS.noiseBaseDbfs || dNoise <= 2.0 ? '底噪可控（與預測對齊）' : '底噪隨增益抬升，可複檢停頓段'),
-        statusLevel: (voiceAnalysis.noiseFloorReliable === false || qcAnalysis.noiseFloorReliable === false)
-          ? 'muted'
-          : (qcAnalysis.noiseFloor <= THRESHOLDS.noiseBaseDbfs || dNoise <= 2.0 ? 'pass' : 'warn')
       }
     ];
+  };
 
-    const alignmentSummary = overall.level === 'pass'
-      ? `對帳結果：成品已達成 ${platform.label}（${targetLufs} LUFS / ${targetTp.toFixed(1)} dBTP）目標，與步驟 1 預測趨勢一致。`
-      : overall.level === 'warn'
-      ? `對帳結果：成品接近 ${platform.label} 目標但仍有部分指標亮黃燈（${lights.filter(l => l.level === 'warn').map(l => l.title).join('、')}），建議微調後再匯出。`
-      : `對帳結果：成品尚未對齊 ${platform.label} 交片門檻（${lights.filter(l => l.level === 'fail').map(l => l.title).join('、')}亮紅燈），請依上方建議回 PR 調整。`;
+  let compareHeading;
+  let compareMissingHint;
+  let comparison = null;
 
-    comparison = { rows, alignmentSummary };
+  if (qcMode === 'bgm') {
+    compareHeading = '改前 vs. 改後對帳（步驟 2 BGM 原曲 vs. 單獨 BGM 成品）';
+    compareMissingHint = '尚未完成步驟 2 BGM 原曲分析；目前顯示單獨 BGM 紅綠燈判定，補齊步驟 2 後將自動顯示原曲 vs. 成品響度與避讓頻段對帳表。';
+    if (bgmAnalysis) {
+      const rows = buildCoreMetricRows(bgmAnalysis, `${targetLufs.toFixed(1)} LUFS`);
+      const bOverlapPct = (bgmAnalysis.bands?.vocalOverlap || 0) * 100;
+      const qOverlapPct = (qcAnalysis.bands?.vocalOverlap || 0) * 100;
+      const dOverlapPct = round1(qOverlapPct - bOverlapPct);
+      const bLowMidPct = (bgmAnalysis.bands?.lowMid || 0) * 100;
+      const qLowMidPct = (qcAnalysis.bands?.lowMid || 0) * 100;
+      const dLowMidPct = round1(qLowMidPct - bLowMidPct);
+      const phaseOk = monoDerivedReliable(qcAnalysis) && monoDerivedReliable(bgmAnalysis);
+
+      rows.push(
+        {
+          id: 'vocalOverlap',
+          metric: '人聲重疊頻段佔比 (300Hz–3kHz)',
+          before: `${bOverlapPct.toFixed(1)}%`,
+          after: `${qOverlapPct.toFixed(1)}%`,
+          delta: fmtDelta(dOverlapPct, '%'),
+          status: !phaseOk
+            ? '相位負相關僅供參考'
+            : dOverlapPct <= -1.0 || qOverlapPct <= THRESHOLDS.crossTrackOverlapRatio * 100
+            ? '避讓生效或重疊可控'
+            : '重疊偏高，確認 Track 2 EQ 是否啟用',
+          statusLevel: !phaseOk
+            ? 'muted'
+            : (qOverlapPct > THRESHOLDS.crossTrackOverlapRatio * 100 && dOverlapPct > -1.0) ? 'warn' : 'pass'
+        },
+        {
+          id: 'lowMid',
+          metric: '中低頻能量佔比 (200–400Hz)',
+          before: `${bLowMidPct.toFixed(1)}%`,
+          after: `${qLowMidPct.toFixed(1)}%`,
+          delta: fmtDelta(dLowMidPct, '%'),
+          status: !phaseOk
+            ? '相位負相關僅供參考'
+            : qLowMidPct <= THRESHOLDS.bgmLowMidMaskRatio * 100 || dLowMidPct < -0.5
+            ? '中低頻不與人聲打架'
+            : '中低頻偏厚，注意與男聲重疊',
+          statusLevel: !phaseOk
+            ? 'muted'
+            : (qLowMidPct > THRESHOLDS.bgmLowMidMaskRatio * 100 && dLowMidPct >= -0.5) ? 'warn' : 'pass'
+        }
+      );
+
+      const alignmentSummary = overall.level === 'pass'
+        ? `對帳結果（單獨 BGM）：墊底響度已對齊 ${targetLufs.toFixed(1)} LUFS（誤差 ${signedDiffStr}）且峰值合規。`
+        : `對帳結果（單獨 BGM）：${lights.filter(l => l.level !== 'pass').map(l => l.title).join('、')}尚未達標，請依上方 Track 2 補救建議調整。`;
+
+      comparison = {
+        mode: 'bgm',
+        beforeLabel: '改前（步驟 2 BGM 原曲）',
+        afterLabel: '改後（單獨 BGM 成品）',
+        rows,
+        alignmentSummary
+      };
+    }
+  } else if (qcMode === 'mix') {
+    compareHeading = '改前 vs. 改後對帳（步驟 1 原始人聲 vs. 最終混音成品）';
+    compareMissingHint = '尚未完成步驟 1 原始人聲分析；目前顯示最終混音紅綠燈判定，補齊步驟 1 後將自動顯示響度／峰值／動態對帳（已自動隱藏受音樂干擾的單軌底噪列）。';
+    if (voiceAnalysis) {
+      const rows = buildCoreMetricRows(voiceAnalysis, `${targetLufs.toFixed(1)} LUFS`);
+      const alignmentSummary = overall.level === 'pass'
+        ? `對帳結果（最終混音）：已達成 ${platform.label}（${targetLufs} LUFS / ${targetTp.toFixed(1)} dBTP）；已自動隱藏會受 BGM 干擾的單軌底噪與頻譜列。`
+        : `對帳結果（最終混音）：${lights.filter(l => l.level !== 'pass').map(l => l.title).join('、')}尚未達標；已自動隱藏單軌底噪列，請依上方補救建議修正。`;
+
+      comparison = {
+        mode: 'mix',
+        beforeLabel: '改前（步驟 1 原音）',
+        afterLabel: '改後（最終混音成品）',
+        rows,
+        alignmentSummary
+      };
+    }
+  } else {
+    compareHeading = '改前 vs. 改後對帳（步驟 1 原始人聲 vs. 單獨人聲成品）';
+    compareMissingHint = '尚未完成步驟 1 原始人聲分析；目前顯示單獨人聲成品紅綠燈判定，補齊步驟 1 人聲後將自動顯示完整 6 項改前 vs. 改後對帳表。';
+    if (voiceAnalysis) {
+      const rows = buildCoreMetricRows(voiceAnalysis, `${targetLufs} LUFS`);
+      const vLowMidPct = (voiceAnalysis.bands?.lowMid || 0) * 100;
+      const qLowMidPct = (qcAnalysis.bands?.lowMid || 0) * 100;
+      const dLowMidPct = round1(qLowMidPct - vLowMidPct);
+      const vSibPct = (voiceAnalysis.bands?.sibilance || 0) * 100;
+      const qSibPct = (qcAnalysis.bands?.sibilance || 0) * 100;
+      const dSibPct = round1(qSibPct - vSibPct);
+      const dNoise = round1(qcAnalysis.noiseFloor - voiceAnalysis.noiseFloor);
+      const phaseOk = monoDerivedReliable(qcAnalysis) && monoDerivedReliable(voiceAnalysis);
+
+      rows.push(
+        {
+          id: 'lowMid',
+          metric: '中低頻濁厚佔比 (200–400Hz)',
+          before: `${vLowMidPct.toFixed(1)}%`,
+          after: `${qLowMidPct.toFixed(1)}%`,
+          delta: fmtDelta(dLowMidPct, '%'),
+          status: !phaseOk
+            ? '相位負相關僅供參考'
+            : vLowMidPct > THRESHOLDS.lowMidVoiceRatio * 100
+            ? (dLowMidPct < -0.5 ? '濁厚佔比已收斂' : '可再微修 200–400Hz')
+            : '維持正常區間',
+          statusLevel: !phaseOk
+            ? 'muted'
+            : (vLowMidPct > THRESHOLDS.lowMidVoiceRatio * 100 && dLowMidPct >= -0.5) ? 'warn' : 'pass'
+        },
+        {
+          id: 'sibilance',
+          metric: '5–8kHz 齒音佔比',
+          before: `${vSibPct.toFixed(1)}%`,
+          after: `${qSibPct.toFixed(1)}%`,
+          delta: fmtDelta(dSibPct, '%'),
+          status: !phaseOk
+            ? '相位負相關僅供參考'
+            : qSibPct <= THRESHOLDS.sibilanceRatio * 100
+            ? '落於齒音安全區間'
+            : (dSibPct < -0.5 ? '齒音已較原音收斂' : '齒音仍偏高，可微降 DeEsser Threshold'),
+          statusLevel: !phaseOk
+            ? 'muted'
+            : (qSibPct > THRESHOLDS.sibilanceRatio * 100 && dSibPct >= -0.5) ? 'warn' : 'pass'
+        },
+        {
+          id: 'noise',
+          metric: '底噪 proxy（第 10 百分位）',
+          before: `${voiceAnalysis.noiseFloor.toFixed(1)} dBFS`,
+          after: `${qcAnalysis.noiseFloor.toFixed(1)} dBFS`,
+          delta: fmtDelta(dNoise, 'dB'),
+          status: (voiceAnalysis.noiseFloorReliable === false || qcAnalysis.noiseFloorReliable === false)
+            ? '缺純停頓段，僅供參考'
+            : (qcAnalysis.noiseFloor <= THRESHOLDS.noiseBaseDbfs || dNoise <= 2.0 ? '底噪可控（與預測對齊）' : '底噪隨增益抬升，可複檢停頓段'),
+          statusLevel: (voiceAnalysis.noiseFloorReliable === false || qcAnalysis.noiseFloorReliable === false)
+            ? 'muted'
+            : (qcAnalysis.noiseFloor <= THRESHOLDS.noiseBaseDbfs || dNoise <= 2.0 ? 'pass' : 'warn')
+        }
+      );
+
+      const alignmentSummary = overall.level === 'pass'
+        ? `對帳結果（單獨人聲）：已達成 ${platform.label}（${targetLufs} LUFS / ${targetTp.toFixed(1)} dBTP）目標，6 項指標均與步驟 1 預測對齊。`
+        : overall.level === 'warn'
+        ? `對帳結果（單獨人聲）：接近 ${platform.label} 目標但仍有部分指標亮黃燈（${lights.filter(l => l.level === 'warn').map(l => l.title).join('、')}），請依上方補救建議微調。`
+        : `對帳結果（單獨人聲）：尚未對齊 ${platform.label} 交片門檻（${lights.filter(l => l.level === 'fail').map(l => l.title).join('、')}亮紅燈），請依上方補救建議回 PR 調整。`;
+
+      comparison = {
+        mode: 'voice',
+        beforeLabel: '改前（步驟 1 原音）',
+        afterLabel: '改後（單獨人聲成品）',
+        rows,
+        alignmentSummary
+      };
+    }
   }
 
   return {
+    qcMode,
+    qcModeLabel: modeCfg.label,
+    qcModeShortLabel: modeCfg.shortLabel,
     targetLabel: platform.label,
+    programTargetLufs,
     targetLufs,
     targetTp,
+    bgmDuckOffsetDb,
+    lufsPassTol: modeCfg.lufsPassTol,
+    lufsWarnTol: modeCfg.lufsWarnTol,
+    deltas: {
+      lufsDiff,
+      tpOverDb: tpOver
+    },
     overall,
     lights,
+    remediation,
+    compareHeading,
+    compareMissingHint,
     comparison
   };
 }
@@ -1565,7 +1910,14 @@ export function buildReportData(state) {
     report.qc = {
       ready: true,
       filename: state.tracks.qc.filename,
-      result: evaluateDeliveryQc(state.tracks.qc.analysis, state.settings, state.tracks.voice?.analysis || null)
+      result: evaluateDeliveryQc(
+        state.tracks.qc.analysis,
+        state.settings,
+        {
+          voice: state.tracks.voice?.analysis || null,
+          bgm: state.tracks.bgm?.analysis || null
+        }
+      )
     };
   } else {
     report.qc = { ready: false };
@@ -1618,14 +1970,21 @@ export function formatReportText(state) {
   });
 
   if (r.qc?.ready && r.qc.result) {
+    const q = r.qc.result;
     t += `[步驟 3 · 交片紅綠燈複檢] ${r.qc.filename}\n${'-'.repeat(42)}\n`;
-    t += `總評：${r.qc.result.overall.label}\n`;
-    r.qc.result.lights.forEach(l => {
+    t += `複檢模式：${q.qcModeLabel}（目標 ${q.targetLufs.toFixed(1)} LUFS / ${q.targetTp.toFixed(1)} dBTP）\n`;
+    t += `總評：${q.overall.label}\n`;
+    q.lights.forEach(l => {
       t += `- ${l.title} [${l.badge}] ${l.valueText}：${l.detail}\n`;
     });
-    if (r.qc.result.comparison) {
+    t += `PR 即時補救建議：${q.remediation.summary}\n`;
+    q.remediation.items.forEach(item => {
+      t += `■ ${item.effectName}\n  原因：${item.why}\n`;
+      item.params.forEach(p => { t += `  - ${p.name}: ${p.value}（${p.note}）\n`; });
+    });
+    if (q.comparison) {
       t += `改前 vs. 改後對帳：\n`;
-      r.qc.result.comparison.rows.forEach(row => {
+      q.comparison.rows.forEach(row => {
         t += `- ${row.metric}: ${row.before} -> ${row.after}（${row.delta}｜${row.status}）\n`;
       });
     }

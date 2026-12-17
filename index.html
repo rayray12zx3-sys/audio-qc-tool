@@ -265,14 +265,24 @@
     </section>
   </div>
 
-  <!-- Step 3: Delivery QC Traffic-Light Verification -->
+  <!-- Step 3: Delivery QC 3-Mode Traffic-Light Verification -->
   <section class="qc-section" id="qcSection" aria-label="步驟 3 交片紅綠燈複檢">
     <div class="qc-header">
       <div class="qc-step-tag">步驟 3 · PR 匯出成品複檢</div>
-      <h2>交片紅綠燈複檢（改前 vs. 改後對帳）</h2>
+      <h2>交片紅綠燈複檢（三模式分流・PR 補救建議）</h2>
       <p class="qc-desc">
-        在 Premiere Pro 套用上方建議並匯出成品音檔後，上傳到此即時驗算是否符合目前目標規範（<b>True Peak</b>、<b>Integrated LUFS</b> 與<b>動態起伏</b>）；若已完成步驟 1 原始人聲分析，將自動顯示改前 vs. 改後對帳表。
+        在 Premiere Pro 套用上方建議並匯出成品音檔後，先選擇成品類型（<b>最終混音</b>／<b>單獨人聲</b>／<b>單獨 BGM</b>）再上傳，即可即時驗算 <b>True Peak</b>、<b>LUFS</b> 與<b>動態起伏</b>，針對紅／黃燈直接提供回 PR 的補救數值。
       </p>
+    </div>
+
+    <div class="qc-mode-bar">
+      <label class="qc-mode-label" for="qcModeSel">複檢成品類型</label>
+      <select id="qcModeSel" aria-label="複檢成品類型">
+        <option value="mix" selected>mix（人聲＋BGM 最終混音，預設）</option>
+        <option value="voice">voice（單獨人聲成品）</option>
+        <option value="bgm">bgm（單獨 BGM 成品，對齊有對白墊底目標）</option>
+      </select>
+      <span class="qc-mode-hint" id="qcModeHint"></span>
     </div>
 
     <div class="drop drop-qc" id="drop-qc" role="button" tabindex="0" aria-controls="fi-qc" aria-label="選擇步驟 3 PR 匯出成品音訊檔">
@@ -280,7 +290,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>
       </div>
       <div class="dt">步驟 3：拖曳 PR 匯出成品音檔到這裡，或點擊選擇檔案</div>
-      <div class="dh">檢查 True Peak 峰值防線、Integrated LUFS 響度誤差與 LRA 動態健康度（支援 WAV / MP3 / M4A / MP4，128 MiB · 5 分鐘內）</div>
+      <div class="dh">支援 WAV / MP3 / M4A / MP4（128 MiB · 5 分鐘內）；上傳前後切換成品類型皆即時重算</div>
       <input type="file" class="fi" id="fi-qc" accept="audio/*,video/mp4">
     </div>
 
@@ -305,6 +315,7 @@
     <section class="result" id="res-qc" role="region" aria-label="交片紅綠燈複檢結果">
       <div class="qc-verdict" id="qcVerdict"></div>
       <div class="qc-lights-grid" id="qcLights"></div>
+      <div class="qc-remediation" id="qcRemediation"></div>
 
       <div class="audition-bar" aria-label="成品原音查核播放器">
         <div class="audition-left">
@@ -324,15 +335,47 @@
         <div class="wf-markers" id="wf-markers-qc"></div>
       </div>
 
-      <div class="blk"><span>改前 vs. 改後對帳（步驟 1 原始人聲 vs. PR 匯出成品）</span></div>
+      <div class="blk"><span id="qcCompareTitle">改前 vs. 改後對帳</span></div>
       <div class="qc-compare-hint" id="qcCompareHint" role="status">
-        尚未完成步驟 1 原始人聲分析；目前顯示成品單軌紅綠燈判定，補齊步驟 1 人聲後將自動顯示改前 vs. 改後對帳表。
+        尚未完成對應原音分析；目前顯示成品單軌紅綠燈判定，補齊原音後將自動顯示改前 vs. 改後對帳表。
       </div>
       <div id="qcCompareWrap" hidden>
         <div class="qc-align-summary" id="qcAlignSummary"></div>
         <div class="qc-table-wrap" id="qcCompare"></div>
       </div>
     </section>
+  </section>
+
+  <!-- Local Anonymized Calibration Log -->
+  <section class="cal-section" id="calSection" aria-label="校準紀錄本（本機去識別化儲存）">
+    <div class="cal-header">
+      <div>
+        <div class="qc-step-tag">公式校準 · 嚴格去識別化</div>
+        <h2>校準紀錄本（供累積 3–5 支後修正工具公式）</h2>
+      </div>
+      <p class="cal-privacy-note">
+        僅將純聲學數值與關鍵參數摘要存於本機 <code>localStorage</code>（最多 50 筆），絕不儲存音檔本體或任何原始檔名；可匯出 Markdown / JSON 供後續分析校準。
+      </p>
+    </div>
+
+    <div class="cal-record-bar">
+      <label class="cal-note-label" for="calNoteInput">校準備註（選填，僅記錄調整脈絡）</label>
+      <div class="cal-record-row">
+        <input type="text" id="calNoteInput" maxlength="200" placeholder="例：已掛 Master Limiter、Track 2 Fader 再壓 2 dB 後通過">
+        <button type="button" class="btn-primary-sm" id="calSaveBtn" disabled>記錄此次複檢結果</button>
+      </div>
+    </div>
+
+    <div class="cal-stats-grid" id="calStats"></div>
+
+    <div class="cal-actions">
+      <button type="button" class="btn-ghost-sm" id="calCopyMdBtn" disabled>複製 Markdown 校準報告</button>
+      <button type="button" class="btn-ghost-sm" id="calExportJsonBtn" disabled>匯出 JSON 校準檔</button>
+      <button type="button" class="btn-danger-ghost" id="calClearBtn" disabled>全部清空</button>
+      <span class="cal-status" id="calStatus" role="status" aria-live="polite"></span>
+    </div>
+
+    <div class="cal-list-wrap" id="calList"></div>
   </section>
 
   <!-- Optional Essential Sound Ducking Foldout (Bottom Collapsed Details) -->
