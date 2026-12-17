@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.6.0';
 export const APP_UPDATED_AT = '2026-12-17';
 
 export const PR_V26_LIMITS = {
@@ -56,6 +56,16 @@ export const DENOISE_FOCUS_BUTTONS = {
   higher: '第 5 顆（_┌ 高頻段 / Higher Frequencies）'
 };
 
+export const SAFE_MODE_CAPS = {
+  denoiseMaxPct: 40,
+  severeNoiseFloorDbfs: -42,
+  voiceEqMudCutMaxDb: -4.0,
+  voiceEqPresenceBoostMaxDb: 3.0,
+  voiceEqAirBoostMaxDb: 1.2,
+  voiceEqAirBoostLossyMaxDb: 1.0,
+  voiceDynamicsRatioMax: 4.0
+};
+
 export const ANALYSIS_LIMITS = {
   maxBytes: 128 * 1024 * 1024,
   maxDurationSec: 300,
@@ -77,6 +87,9 @@ export const THRESHOLDS = {
   plrSevereDb: 26,
   lraVoiceThresholdDb: 22,
   lraBgmThresholdDb: 16,
+  segmentSpreadWarnLu: 8.0,
+  segmentSpeechMinLufs: -55,
+  segmentMinValidBlocks: 20,
   snrLowDb: 20,
   snrAirMinDb: 12.0,
   rumbleVoiceRatio: 0.06,

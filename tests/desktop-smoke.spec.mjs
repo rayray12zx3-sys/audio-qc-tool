@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('desktop smoke: v0.5.2 core layout, 2-step guards, preview states, and zero removed controls', async ({ page }) => {
+test('desktop smoke: v0.6.0 core layout, 2-step guards, Step 3 QC preview, and zero removed controls', async ({ page }) => {
   const errors = [];
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -13,9 +13,10 @@ test('desktop smoke: v0.5.2 core layout, 2-step guards, preview states, and zero
     await page.setViewportSize(viewport);
     await page.goto('/');
 
-    await expect(page.locator('#versionBadge')).toContainText('v0.5.2');
+    await expect(page.locator('#versionBadge')).toContainText('v0.6.0');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#drop-voice')).toBeVisible();
+    await expect(page.locator('#qcSection')).toBeVisible();
 
     await page.locator('#tab-bgm').click();
     await expect(page.locator('#bgmStepGuard')).toBeVisible();
@@ -54,6 +55,12 @@ test('desktop smoke: v0.5.2 core layout, 2-step guards, preview states, and zero
   for (const removed of ['.fx-range', '.ab-btn', '#export-voice', '#export-bgm', '#bgmLevelModeSel', '#bitDepthSel']) {
     await expect(page.locator(removed)).toHaveCount(0);
   }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
+
+  await page.goto('/?preview=qc');
+  await expect(page.locator('#res-qc')).toHaveClass(/show/);
+  await expect(page.locator('#qcLights .qc-light-card')).toHaveCount(3);
+  await expect(page.locator('#qcCompare table')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
   expect(errors).toEqual([]);

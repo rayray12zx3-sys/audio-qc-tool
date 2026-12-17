@@ -136,10 +136,12 @@ function integratedLoudnessFromSubEnergy(subEnergy, hopSize) {
   return LUFS_OFFSET + 10 * Math.log10(Math.max(relSum / relCount, 1e-12));
 }
 
-function loudnessRangeFromSubEnergy(subEnergy, hopSize) {
+function computeShortTerm3sBlocks(subEnergy, hopSize) {
   const winSubs = 30; // 3.0s short-term blocks updated every 100ms (EBU Tech 3342)
   const numSubBlocks = subEnergy.length;
-  if (numSubBlocks < winSubs + 1) return 0;
+  if (numSubBlocks < winSubs + 1) {
+    return { blockLufs: new Float64Array(0), absCount: 0, loudAbs: -70 };
+  }
 
   const blockSamples = hopSize * winSubs;
   const numBlocks = numSubBlocks - winSubs + 1;
@@ -163,13 +165,19 @@ function loudnessRangeFromSubEnergy(subEnergy, hopSize) {
       absCount++;
     }
   }
-  if (absCount < 2) return 0;
+  if (absCount === 0) return { blockLufs, absCount: 0, loudAbs: -70 };
   const loudAbs = LUFS_OFFSET + 10 * Math.log10(Math.max(absSum / absCount, 1e-12));
+  return { blockLufs, absCount, loudAbs };
+}
+
+function loudnessRangeFromSubEnergy(subEnergy, hopSize) {
+  const { blockLufs, absCount, loudAbs } = computeShortTerm3sBlocks(subEnergy, hopSize);
+  if (absCount < 2 || blockLufs.length === 0) return 0;
 
   // Stage 2: Relative gate (> loudAbs - 20 LU per EBU Tech 3342)
   const relThreshold = loudAbs - 20;
   const gated = [];
-  for (let b = 0; b < numBlocks; b++) {
+  for (let b = 0; b < blockLufs.length; b++) {
     if (blockLufs[b] > -70 && blockLufs[b] > relThreshold) {
       gated.push(blockLufs[b]);
     }
@@ -179,6 +187,91 @@ function loudnessRangeFromSubEnergy(subEnergy, hopSize) {
   const lo = gated[Math.round((gated.length - 1) * 0.10)];
   const hi = gated[Math.round((gated.length - 1) * 0.95)];
   return Math.max(0, hi - lo);
+}
+
+const EMPTY_SEGMENT_SPREAD = {
+  segmentSpreadLu: 0,
+  speechSegmentWarning: false,
+  speechBlockCount: 0,
+  speechSegments: null,
+  segmentMarkers: []
+};
+
+function analyzeSpeechSegmentSpreadFromSubEnergy(subEnergy, hopSize, dur) {
+  const { blockLufs, absCount, loudAbs } = computeShortTerm3sBlocks(subEnergy, hopSize);
+  if (absCount < 2 || blockLufs.length === 0) return { ...EMPTY_SEGMENT_SPREAD };
+
+  const relThreshold = Math.max(THRESHOLDS.segmentSpeechMinLufs, loudAbs - 20);
+  const valid = [];
+  for (let b = 0; b < blockLufs.length; b++) {
+    if (blockLufs[b] > relThreshold) {
+      valid.push({ idx: b, startSec: round2(b * 0.1), lufs: blockLufs[b] });
+    }
+  }
+  if (valid.length < THRESHOLDS.segmentMinValidBlocks) {
+    return { ...EMPTY_SEGMENT_SPREAD, speechBlockCount: valid.length };
+  }
+
+  const sorted = [...valid].sort((a, b) => a.lufs - b.lufs);
+  const p10 = sorted[Math.round((sorted.length - 1) * 0.10)].lufs;
+  const p90 = sorted[Math.round((sorted.length - 1) * 0.90)].lufs;
+  const segmentSpreadLu = round1(Math.max(0, p90 - p10));
+  const speechSegmentWarning = segmentSpreadLu >= THRESHOLDS.segmentSpreadWarnLu;
+  if (!speechSegmentWarning) {
+    return {
+      segmentSpreadLu,
+      speechSegmentWarning: false,
+      speechBlockCount: valid.length,
+      speechSegments: null,
+      segmentMarkers: []
+    };
+  }
+
+  let minQuietDist = Infinity;
+  for (const v of valid) {
+    const d = Math.abs(v.lufs - p10);
+    if (d < minQuietDist) minQuietDist = d;
+  }
+  const quietCands = valid.filter(v => Math.abs(v.lufs - p10) <= minQuietDist + 0.25);
+  const quietBlock = quietCands[Math.floor(quietCands.length / 2)];
+
+  const maxLufs = sorted[sorted.length - 1].lufs;
+  const loudCands = valid.filter(v => v.lufs >= maxLufs - 0.25);
+  const separatedLoudCands = loudCands.filter(v => Math.abs(v.startSec - quietBlock.startSec) >= 3.0);
+  const loudPool = separatedLoudCands.length ? separatedLoudCands : loudCands;
+  const loudBlock = loudPool[Math.floor(loudPool.length / 2)];
+
+  const makeSeg = block => {
+    const startSec = round2(clamp(block.startSec, 0, Math.max(0, dur - 0.1)));
+    const endSec = round2(clamp(startSec + 3.0, startSec, dur));
+    const peakSec = round2((startSec + endSec) / 2);
+    return { startSec, endSec, peakSec, lufs: round1(block.lufs) };
+  };
+
+  const quietest = makeSeg(quietBlock);
+  const loudest = makeSeg(loudBlock);
+  const segmentMarkers = [
+    {
+      type: 'quiet',
+      ...quietest,
+      label: '段落偏小聲',
+      detail: `有效語音偏小段（約 ${quietest.lufs.toFixed(1)} LUFS），建議於 PR 時間軸剪開調高 Clip Gain`
+    },
+    {
+      type: 'loud',
+      ...loudest,
+      label: '段落偏大聲',
+      detail: `有效語音偏大段（約 ${loudest.lufs.toFixed(1)} LUFS），建議於 PR 時間軸剪開調低 Clip Gain`
+    }
+  ];
+
+  return {
+    segmentSpreadLu,
+    speechSegmentWarning: true,
+    speechBlockCount: valid.length,
+    speechSegments: { quietest, loudest },
+    segmentMarkers
+  };
 }
 
 /**
@@ -226,6 +319,17 @@ export function loudnessRange(channels, sr) {
   if (!len || !channels.length || !sr) return 0;
   const { subEnergy, hopSize } = computeKwSubBlockEnergy(channels, sr);
   return loudnessRangeFromSubEnergy(subEnergy, hopSize);
+}
+
+/**
+ * Active Speech Segment Spread (P90 - P10 of 3.0s short-term LUFS > -55 LUFS and > I_abs - 20 LU).
+ */
+export function analyzeSegmentSpread(channels, sr) {
+  const len = channels[0]?.length || 0;
+  if (!len || !channels.length || !sr) return { ...EMPTY_SEGMENT_SPREAD };
+  const dur = len / sr;
+  const { subEnergy, hopSize } = computeKwSubBlockEnergy(channels, sr);
+  return analyzeSpeechSegmentSpreadFromSubEnergy(subEnergy, hopSize, dur);
 }
 
 function besselI0(x) {
@@ -639,12 +743,13 @@ function detectNoisePauseSegments(fDbs, frameSec, noiseFloor, noiseFloorReliable
 }
 
 /**
- * Resolve dynamic waveform problem markers (peak exceedance at current targetTp, sibilance, noisy pauses).
+ * Resolve dynamic waveform problem markers (peak exceedance at current targetTp, speech segment spread, sibilance, noisy pauses).
  * Caps quick-jump `top` list at 5 items while preserving representation across detected issue types.
  */
-export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.company_loud.targetTp) {
+export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.company_loud.targetTp, options = {}) {
   const tl = analysis?.problemTimeline;
   if (!tl) return { all: [], top: [] };
+  const includeSegmentMarkers = options.includeSegmentMarkers !== false;
 
   const dur = Number.isFinite(analysis.dur) ? analysis.dur : 0;
   const winSec = tl.windowSec || 0.1;
@@ -695,6 +800,7 @@ export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.co
 
   const all = [
     ...peakMarkers,
+    ...(includeSegmentMarkers ? (tl.segmentMarkers || []) : []),
     ...(tl.sibilanceSegments || []),
     ...(tl.noiseSegments || [])
   ].sort((a, b) => a.startSec - b.startSec);
@@ -703,6 +809,8 @@ export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.co
 
   const severity = m => {
     if (m.type === 'peak') return 100 + Math.max(0, (m.peakDb ?? targetTpDb) - targetTpDb) * 10;
+    if (m.type === 'loud') return 85;
+    if (m.type === 'quiet') return 80;
     if (m.type === 'sibilance') return 50 + (m.score ?? 0) * 100;
     return 30 + Math.max(0, (m.valueDb ?? THRESHOLDS.noiseBaseDbfs) - THRESHOLDS.noiseBaseDbfs);
   };
@@ -710,7 +818,7 @@ export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.co
   const ranked = all.map((m, idx) => ({ m, idx, sev: severity(m) }));
   const pickedIds = new Set();
 
-  for (const type of ['peak', 'sibilance', 'noise']) {
+  for (const type of ['peak', 'loud', 'quiet', 'sibilance', 'noise']) {
     const bestOfType = ranked
       .filter(item => item.m.type === type)
       .sort((a, b) => b.sev - a.sev)[0];
@@ -833,6 +941,9 @@ export function analyzeAudio(input, onProgress, options = {}) {
     ? integratedLoudnessFromSubEnergy(kwSub.subEnergy, kwSub.hopSize)
     : integratedLoudness(channels, sr);
   const lra = kwSub ? loudnessRangeFromSubEnergy(kwSub.subEnergy, kwSub.hopSize) : 0;
+  const segmentSpread = kwSub
+    ? analyzeSpeechSegmentSpreadFromSubEnergy(kwSub.subEnergy, kwSub.hopSize, dur)
+    : { ...EMPTY_SEGMENT_SPREAD };
 
   report('分析底噪與靜音停頓…', 0.65);
   const fLen = Math.max(1, Math.round(sr * 0.05));
@@ -953,7 +1064,8 @@ export function analyzeAudio(input, onProgress, options = {}) {
     windowSec: 0.1,
     windowPeakDb,
     sibilanceSegments,
-    noiseSegments
+    noiseSegments,
+    segmentMarkers: segmentSpread.segmentMarkers
   };
   const targetTpDb = Number.isFinite(options?.targetTp) ? options.targetTp : PLATFORM_PRESETS.company_loud.targetTp;
   const markers = resolveProblemMarkers({ dur, tpDb, problemTimeline }, targetTpDb);
@@ -978,6 +1090,9 @@ export function analyzeAudio(input, onProgress, options = {}) {
     crest,
     peakToLoudness: crest,
     lra,
+    segmentSpreadLu: segmentSpread.segmentSpreadLu,
+    speechSegmentWarning: segmentSpread.speechSegmentWarning,
+    speechSegments: segmentSpread.speechSegments,
     nearPeakCount,
     dcOffset,
     silentRatio,

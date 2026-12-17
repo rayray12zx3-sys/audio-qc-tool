@@ -6,12 +6,12 @@ Last verified: 2026-12-17
 
 ## Current state
 
-- Phase: **v0.5.2 EBU Tech 3341 / 3342 conformance tests & True Peak / LRA calibration (ready for PR & CI validation)**
+- Phase: **v0.6.0 delivery QC traffic lights, Safe Mode guardrails & speech segment spread warning (ready for PR & CI validation)**
 - Current milestone progress: **N/A** — repository 尚未定義帶固定 denominator 的後續 bounded milestone
-- Current validation gate: **真實人聲＋BGM 樣本於 Premiere Pro v26 實測與遠端 GitHub Actions CI Verify**
+- Current validation gate: **真實人聲＋BGM＋PR 匯出成品於 Premiere Pro v26 實測與遠端 GitHub Actions CI Verify**
 - Current blocker: 本地容器無 `node_modules`（`npm run test:e2e` 需於本機或 GitHub Actions `npm ci` 後執行）；本地已以 Python Playwright 完成等價瀏覽器驗證架構
-- Next action: 推送 `feat/v0.5.2-ebu-conformance` 建立指向 `main` 的 PR 以觸發 CI `Verify`，並以真實影片素材進行 PR v26 實套耳聽檢查
-- Exit condition: GitHub Actions `Verify` 全數通過，且真實素材於 PR v26 Audio Track Mixer 實套後的聽感與門檻評估完成記錄
+- Next action: 推送 `feat/v0.6.0-qc-guardrails` 建立指向 `main` 的 PR 以觸發 CI `Verify`，並以真實影片素材進行 PR v26 實套與 Step 3 交片複檢確認
+- Exit condition: GitHub Actions `Verify` 全數通過，且真實素材於 PR v26 Audio Track Mixer 實套與 Step 3 交片複檢的聽感評估完成記錄
 
 ## Compressed progress tree
 
@@ -22,7 +22,8 @@ flowchart TD
     P --> V5[✅ v0.5.0 PR Audio Track Mixer 純診斷顧問重構]
     V5 --> V51[✅ v0.5.1 PR v26 參數名稱與硬性上下限對齊]
     V51 --> V52[✅ v0.5.2 EBU Tech 3341 / 3342 合規與 True Peak / LRA 校準]
-    V52 --> CI[🟡 PR & GitHub Actions Verify / PR v26 實測 · CURRENT]
+    V52 --> V60[✅ v0.6.0 Step 3 交片複檢、Safe Mode 護欄與段落落差警告]
+    V60 --> CI[🟡 PR & GitHub Actions Verify / PR v26 實測 · CURRENT]
     CI --> T[⬜ Threshold calibration if needed]
 ```
 
@@ -31,22 +32,24 @@ flowchart TD
 ```text
 v0.5.0 PR Audio Track Mixer pure diagnostic advisor (merged)
 └─ v0.5.1 PR v26 parameter names & hard limits alignment (merged)
-   └─ v0.5.2 EBU Tech 3341 / 3342 conformance & True Peak / LRA calibration (feat/v0.5.2-ebu-conformance)
-      └─ PR -> GitHub Actions Verify + real PR v26 listening check  ← CURRENT
-         └─ Optional follow-up calibration based on real listening notes
+   └─ v0.5.2 EBU Tech 3341 / 3342 conformance & True Peak / LRA calibration (merged)
+      └─ v0.6.0 Step 3 delivery QC lights, Safe Mode caps & speech segment spread warning (feat/v0.6.0-qc-guardrails)
+         └─ PR -> GitHub Actions Verify + real PR v26 listening check  ← CURRENT
+            └─ Optional follow-up calibration based on real listening notes
 ```
 
 ## Evidence
 
 | Area | State | Evidence |
 | --- | --- | --- |
-| v0.5.1 PR v26 limits & naming alignment | COMPLETE | PR #20 (`111d052`) 已合併至 `main`（2026-12-17） |
-| v0.5.2 True Peak 4x FIR & EBU 3342 LRA | COMPLETE | `src/dsp/analysis-core.js` 升級 `truePeak`/`computeWindowPeakDb` 為 4x 12-tap Kaiser-sinc FIR（ISP 誤差自 `-1.0721` 降至 `+0.0150 dBTP`）並實作匯出 EBU Tech 3342 雙門控 `loudnessRange`（10 dB 含靜音實測 `10.0000 LU`）；既有 `integratedLoudness` / `kwCoeffs` 誤差 `<= 0.0656 LU` 保持未改動（2026-12-17） |
-| DSP EBU 3341 / 3342 conformance tests | COMPLETE | `npm run test:dsp` 15 項測試全數通過（含 1 kHz 參考 `-0.0353 LU`、`-70 LUFS / -10 LU` gating `-0.0656 / -0.0635 LU`、`fs/4 45°` ISP `+0.0150 dBTP` 與 EBU 3342 LRA `10.0 / 15.0 / 0.0 / 11.53 LU`）（2026-12-17） |
-| PR Mixer rules & extreme stress tests | COMPLETE | `npm run test:report` 11 項自檢全數通過（`APP_VERSION === '0.5.2'` 與 PR v26 極端邊界壓力測試）（2026-12-17） |
-| Local Chromium E2E & 3-browser smoke | COMPLETE (Python Playwright) | 透過 VM 預裝 Python Playwright + `/opt/ms-playwright` 驗證靜態路由、`chromium`/`firefox`/`webkit` smoke（含 `v0.5.2`）與完整 Chromium E2E 全數通過（2026-12-17） |
-| GitHub Actions CI (`test:e2e` / `test:smoke:browsers`) | PENDING | `tests/app.spec.mjs` 與 `tests/desktop-smoke.spec.mjs` 已更新至 `v0.5.2`，待推送 PR 執行遠端 CI |
-| Human listening in PR | PENDING | 尚未於真實 Premiere Pro v26 專案進行實套耳聽紀錄 |
+| v0.5.2 EBU 3341 / 3342 calibration | COMPLETE | PR #21 (`29af29c`) 已合併至 `main`（2026-12-17） |
+| v0.6.0 Step 3 delivery QC & comparison | COMPLETE | `evaluateDeliveryQc` ＋ `#qcSection`（3 紅綠燈號、Step 1 原音在場時顯示 6 項改前／改後對帳表、全目標切換即時重算、3 秒原音查核與 `?preview=qc`）（2026-12-17） |
+| v0.6.0 Safe Mode caps & segment spread | COMPLETE | `SAFE_MODE_CAPS`（DeNoise `<= 40%`＋重度底噪提醒、Ratio `<= 4.0:1`、EQ `-4.0` / `+3.0` / `+1.2 dB`）＋ 3.0s 語音 `P90 - P10` 段落落差偵測（`>= 8.0 LU` 警告與 `quiet`/`loud` 波形跳轉標記）（2026-12-17） |
+| DSP EBU + segment spread tests | COMPLETE | `npm run test:dsp` 16 項測試全數通過（含 EBU 3341/3342 合規與 10 dB 段落落差 `10 LU` / 穩定語音 `0 LU` 驗證）（2026-12-17） |
+| Rules, Safe Mode & QC self-tests | COMPLETE | `npm run test:report` 14 項自檢全數通過（`APP_VERSION === '0.6.0'`、Safe Mode 上限、Step 3 PASS/WARN/FAIL 對帳、段落落差與 PR v26 壓力測試）（2026-12-17） |
+| Local Chromium E2E & 3-browser smoke | COMPLETE (Python Playwright) | 透過 VM 預裝 Python Playwright + `/opt/ms-playwright` 驗證靜態路由、`chromium`/`firefox`/`webkit` smoke（含 `v0.6.0` 與 `?preview=qc`）及完整 Chromium E2E（含 Step 3 實傳複檢）全數通過（2026-12-17） |
+| GitHub Actions CI (`test:e2e` / `test:smoke:browsers`) | PENDING | `tests/app.spec.mjs` 與 `tests/desktop-smoke.spec.mjs` 已更新至 `v0.6.0`，待推送 PR 執行遠端 CI |
+| Human listening in PR | PENDING | 尚未於真實 Premiere Pro v26 專案進行實套與 Step 3 複檢耳聽紀錄 |
 
 ## Why no percentage
 

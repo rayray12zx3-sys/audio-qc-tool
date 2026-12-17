@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   TRUE_PEAK_FIR_TAPS,
   analyzeAudio,
+  analyzeSegmentSpread,
   integratedLoudness,
   loudnessRange,
   resolveProblemMarkers,
@@ -257,6 +258,28 @@ const lraRelGatedSeg = makeSegmentedTone([[10, -18], [10, -28], [10, -48]]);
 const lraRelGatedVal = loudnessRange([lraRelGatedSeg, lraRelGatedSeg], 48000);
 assert.ok(lraRelGatedVal >= 9.0 && lraRelGatedVal <= 13.0, `EBU 3342 -20 LU relative gate bounds quiet -48 LUFS bed (got ${lraRelGatedVal})`);
 
+// 16. Speech segment spread detection (10 dB multi-speaker/mic-distance variance triggers warning + markers; steady speech does not).
+const spreadSpeech = makeSegmentedTone([[10, -28], [10, -18]]);
+const spreadRes = analyzeAudio(buffer([spreadSpeech, spreadSpeech], 48000));
+const standaloneSpread = analyzeSegmentSpread([spreadSpeech, spreadSpeech], 48000);
+assert.ok(spreadRes.segmentSpreadLu >= 8.0, `10 dB segment variance triggers >= 8.0 LU spread (got ${spreadRes.segmentSpreadLu})`);
+assert.equal(spreadRes.speechSegmentWarning, true, 'segment variance >= 8.0 LU activates speechSegmentWarning');
+assert.equal(standaloneSpread.segmentSpreadLu, spreadRes.segmentSpreadLu, 'analyzeAudio matches standalone analyzeSegmentSpread');
+assert.ok(spreadRes.speechSegments?.quietest && spreadRes.speechSegments?.loudest, 'exposes quietest and loudest segment windows');
+assert.ok(spreadRes.speechSegments.quietest.startSec < 9.5, 'quietest segment points into the softer first half');
+assert.ok(spreadRes.speechSegments.loudest.startSec >= 9.0, 'loudest segment points into the louder second half');
+assert.ok(spreadRes.markers.all.some(m => m.type === 'quiet'), 'markers include quietest jump marker');
+assert.ok(spreadRes.markers.all.some(m => m.type === 'loud'), 'markers include loudest jump marker');
+
+const steadySpeech = makeSineSignal(10, 1000, Math.pow(10, -20 / 20), 48000);
+const steadyRes = analyzeAudio(buffer([steadySpeech, steadySpeech], 48000));
+assert.ok(steadyRes.segmentSpreadLu < 1.0, `steady speech spread stays low (got ${steadyRes.segmentSpreadLu})`);
+assert.equal(steadyRes.speechSegmentWarning, false, 'steady speech must not trigger segment spread warning');
+assert.ok(!steadyRes.markers.all.some(m => m.type === 'quiet' || m.type === 'loud'), 'steady speech creates zero segment spread markers');
+
+const shortSpeech = makeSineSignal(2, 1000, Math.pow(10, -20 / 20), 48000);
+assert.equal(analyzeSegmentSpread([shortSpeech, shortSpeech], 48000).speechSegmentWarning, false, 'short 2s clip does not false-trigger');
+
 const round4 = v => Math.round(v * 10000) / 10000;
 
 console.log(JSON.stringify({
@@ -266,7 +289,8 @@ console.log(JSON.stringify({
     'pruned-true-peak-parity', 'pause-aware-noise-floor', 'surround-waveform',
     'company-minus-3dbtp-peak-markers', 'sibilance-noise-top5-markers',
     'ebu-3341-1khz-reference-loudness', 'ebu-3341-dual-gating',
-    'ebu-3341-inter-sample-true-peak', 'ebu-3342-loudness-range'
+    'ebu-3341-inter-sample-true-peak', 'ebu-3342-loudness-range',
+    'speech-segment-spread-detection'
   ],
   conformance: {
     stereo1kMinus23_48k_lufs: round4(lufsStereo48),
@@ -288,6 +312,8 @@ console.log(JSON.stringify({
     lra10dBWithSilence_lu: round4(lra10WithSilRes.lra),
     lra15dB_lu: round4(lra15Val),
     lraConst_lu: round4(lraConstVal),
-    lraRelGated_lu: round4(lraRelGatedVal)
+    lraRelGated_lu: round4(lraRelGatedVal),
+    speechSpread10dB_lu: spreadRes.segmentSpreadLu,
+    steadySpeechSpread_lu: steadyRes.segmentSpreadLu
   }
 }));

@@ -4,6 +4,13 @@ Compact record of project iterations. Keep entries factual and short.
 
 ## 2026-12-17
 
+### Add Step 3 delivery QC traffic lights, Safe Mode guardrails, and speech segment spread warning (v0.6.0)
+- Bumped `APP_VERSION` and `package.json` to `0.6.0` on branch `feat/v0.6.0-qc-guardrails` (branched from `29af29c`).
+- Added Step 3 delivery QC verification (`#qcSection` in `index.html`, `evaluateDeliveryQc` in `src/rules/engine.js`, `renderDeliveryQc` in `src/ui/renderers.js`, waveform `'qc'` amber styling in `src/ui/waveform.js`, and Worker/UI/live-target integration in `src/main.js`): displays 3 live PASS/WARN/FAIL traffic lights (True Peak, Integrated LUFS, Dynamics/LRA), a 6-row Before vs. After comparison table when Step 1 Voice is analyzed, 100% live recalculation on target preset/custom/format changes, and 3-second raw inspection playback + `?preview=qc` smoke state.
+- Exported `SAFE_MODE_CAPS` in `src/config.js` and enforced conservative guardrails in `src/rules/engine.js` within `PR_V26_LIMITS`: Voice `DeNoise Amount <= 40%` (emitting a yellow `warning` banner when `noiseFloor > -42 dBFS` & `noiseReliable`, with zero black-box AI suggestions), `Dynamics Ratio <= 4.0:1`, and Voice `Parametric EQ` bounds (`lowMid >= -4.0 dB`, `presence <= +3.0 dB`, `air <= +1.2 dB` WAV / `+1.0 dB` lossy).
+- Extracted `computeShortTerm3sBlocks` and added `analyzeSegmentSpread` in `src/dsp/analysis-core.js` to filter active 3.0s K-weighted speech blocks (`> Math.max(-55, loudAbs - 20)` LUFS, `>= 20` valid blocks), compute `segmentSpreadLu` (`P90 - P10`), flag `speechSegmentWarning` when `>= 8.0 LU` in Voice diagnostics & exported report checklists, and emit `'quiet'` / `'loud'` quick-jump markers on Voice waveforms via `resolveProblemMarkers`.
+- Updated `tests/dsp-self-test.mjs` (`16` fixtures including `speech-segment-spread-detection`), `scripts/report-self-test.mjs` (`14` check groups), `tests/app.spec.mjs`, and `tests/desktop-smoke.spec.mjs`; verified `npm run build`, `npm run lint`, `node --check` on all scripts/tests, `npm run test:dsp`, `npm run test:report`, `git diff --check`, and Python Playwright 3-browser smoke (`chromium`/`firefox`/`webkit`) + Chromium E2E (`verify_v050.py`).
+
 ### Add EBU Tech 3341 / 3342 conformance tests and calibrate True Peak / LRA (v0.5.2)
 - Bumped `APP_VERSION` / `package.json` to `0.5.2` on branch `feat/v0.5.2-ebu-conformance`.
 - Added synthetic EBU Tech 3341 / 3342 conformance tests (`ebu-3341-1khz-reference-loudness`, `ebu-3341-dual-gating`, `ebu-3341-inter-sample-true-peak`, `ebu-3342-loudness-range`) in `tests/dsp-self-test.mjs` (`15` fixtures total).

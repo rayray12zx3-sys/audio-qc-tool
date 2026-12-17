@@ -12,6 +12,8 @@ function esc(value) {
 
 const MARKER_STYLES = {
   peak: { fill: 'rgba(239, 68, 68, 0.18)', accent: '#ef4444' },
+  loud: { fill: 'rgba(251, 146, 60, 0.16)', accent: '#fb923c' },
+  quiet: { fill: 'rgba(56, 189, 248, 0.15)', accent: '#38bdf8' },
   sibilance: { fill: 'rgba(245, 158, 11, 0.18)', accent: '#f59e0b' },
   noise: { fill: 'rgba(168, 85, 247, 0.18)', accent: '#a855f7' }
 };
@@ -83,8 +85,16 @@ export function drawWaveform(canvas, waveform, {
   // 4. Raw waveform bars (tinting peak-exceedance bins in red)
   const bins = waveform.bins || waveform.min.length;
   const playX = clamp(progressRatio, 0, 1) * w;
-  const baseColor = trackId === 'voice' ? 'rgba(52, 211, 153, 0.65)' : 'rgba(96, 165, 250, 0.65)';
-  const playedColor = trackId === 'voice' ? 'rgba(52, 211, 153, 1)' : 'rgba(96, 165, 250, 1)';
+  const baseColor = trackId === 'voice'
+    ? 'rgba(52, 211, 153, 0.65)'
+    : trackId === 'qc'
+    ? 'rgba(245, 158, 11, 0.65)'
+    : 'rgba(96, 165, 250, 0.65)';
+  const playedColor = trackId === 'voice'
+    ? 'rgba(52, 211, 153, 1)'
+    : trackId === 'qc'
+    ? 'rgba(245, 158, 11, 1)'
+    : 'rgba(96, 165, 250, 1)';
   const peakColor = 'rgba(239, 68, 68, 0.95)';
   const peakMarkers = safeMarkers.filter(m => m.type === 'peak');
 
@@ -136,10 +146,16 @@ export function renderWaveformMarkers(container, topMarkers, trackId) {
     </button>
   `).join('');
 
+  const hasLoudOrQuiet = list.some(m => m.type === 'loud' || m.type === 'quiet');
+  const segmentLegend = hasLoudOrQuiet
+    ? '<span class="wf-legend-item"><span class="wf-dot loud" aria-hidden="true"></span>段落偏大聲</span><span class="wf-legend-item"><span class="wf-dot quiet" aria-hidden="true"></span>段落偏小聲</span>'
+    : '';
+
   container.innerHTML = `
     <div class="wf-marker-bar">
       <div class="wf-legend" aria-label="波形問題標記圖例">
         <span class="wf-legend-item"><span class="wf-dot peak" aria-hidden="true"></span>爆音風險</span>
+        ${segmentLegend}
         <span class="wf-legend-item"><span class="wf-dot sibilance" aria-hidden="true"></span>齒音偏重</span>
         <span class="wf-legend-item"><span class="wf-dot noise" aria-hidden="true"></span>底噪停頓</span>
       </div>

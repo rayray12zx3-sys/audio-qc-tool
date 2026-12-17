@@ -10,6 +10,7 @@ import {
   DENOISE_FOCUS_BUTTONS,
   PLATFORM_PRESETS,
   PR_V26_LIMITS,
+  SAFE_MODE_CAPS,
   VOICE_CHAIN_ORDER
 } from '../src/config.js';
 import {
@@ -17,8 +18,11 @@ import {
   buildBgmChain,
   buildEssentialSoundDuckPlan,
   buildReportData,
+  buildTrackReport,
   buildVoiceChain,
   diagCommon,
+  diagVoice,
+  evaluateDeliveryQc,
   formatEffectCopyText,
   formatReportText,
   makeTestAnalysis,
@@ -34,14 +38,14 @@ const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
 assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
 assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
-assert.equal(APP_VERSION, '0.5.2', 'APP_VERSION is 0.5.2');
+assert.equal(APP_VERSION, '0.6.0', 'APP_VERSION is 0.6.0');
 assert.equal(DEFAULT_PLATFORM_KEY, 'company_loud', 'default preset is company_loud');
 assert.equal(PLATFORM_PRESETS.company_loud.targetLufs, -14);
 assert.equal(PLATFORM_PRESETS.company_loud.targetTp, -3.0);
 assert.equal(PLATFORM_PRESETS.company_natural.targetLufs, -16);
 assert.equal(PLATFORM_PRESETS.company_natural.targetTp, -3.0);
 
-// 2. Core subtraction verified in index.html & collapsed details defaults
+// 2. Core subtraction verified in index.html & collapsed details defaults + Step 3 QC tokens
 const removedIds = [
   'export-voice', 'export-bgm', 'export-mix', 'bitDepthSel', 'bgmLevelModeSel',
   'verify-voice', 'verify-bgm', 'prog-export-voice', 'prog-export-bgm',
@@ -52,9 +56,10 @@ removedIds.forEach(token => {
 });
 [
   'company_loud', 'company_natural', 'customDetails', 'essentialSoundDetails',
-  'bgmStepGuard', 'wf-markers-voice', 'wf-markers-bgm', 'play-voice', 'loop-voice'
+  'bgmStepGuard', 'wf-markers-voice', 'wf-markers-bgm', 'play-voice', 'loop-voice',
+  'qcSection', 'drop-qc', 'qcLights', 'qcCompare', 'wf-markers-qc', 'play-qc', 'loop-qc'
 ].forEach(token => {
-  assert.ok(indexHtml.includes(token), `v0.5.2 token "${token}" present in index.html`);
+  assert.ok(indexHtml.includes(token), `v0.6.0 token "${token}" present in index.html`);
 });
 assert.ok(!/<details[^>]*id="customDetails"[^>]*\bopen\b/.test(indexHtml), 'customDetails collapsed by default');
 assert.ok(!/<details[^>]*id="essentialSoundDetails"[^>]*\bopen\b/.test(indexHtml), 'essentialSoundDetails collapsed by default');
@@ -425,5 +430,140 @@ assertBgmWithinPrV26Limits(
   'extreme-loud-bgm'
 );
 
+// 12. Check 12: Safe Mode Guardrails & strict prohibition of black-box AI recommendations
+const severeNoisyMuddyVoice = makeTestAnalysis({
+  kwRms: -28,
+  tpDb: -4,
+  smpPkDb: -4.2,
+  noiseFloor: -36, // > -42 dBFS severe noise
+  noiseFloorReliable: true,
+  snr: 12,
+  peakToLoudness: 32,
+  crest: 32,
+  lra: 28,
+  bands: { rumble: 0.16, lowMid: 0.42, presence: 0.002, sibilance: 0.02, hiss: 0.12 },
+  sfm8k: 0.08,
+  pSib: -20
+});
+const safeVoiceChain = buildVoiceChain(severeNoisyMuddyVoice, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+assertVoiceWithinPrV26Limits(safeVoiceChain, 'safe-mode-severe-noise');
+assert.ok(safeVoiceChain.effectiveSettings.denoise.amountPct <= SAFE_MODE_CAPS.denoiseMaxPct, 'DeNoise capped at <= 40%');
+assert.ok(safeVoiceChain.effectiveSettings.dynamics.ratio <= SAFE_MODE_CAPS.voiceDynamicsRatioMax, 'Dynamics Ratio capped at <= 4.0:1');
+assert.ok(safeVoiceChain.effectiveSettings.eq.mudGainDb >= SAFE_MODE_CAPS.voiceEqMudCutMaxDb, 'Voice EQ low-mid cut capped at >= -4.0 dB');
+assert.ok(safeVoiceChain.effectiveSettings.eq.presGainDb <= SAFE_MODE_CAPS.voiceEqPresenceBoostMaxDb, 'Voice EQ presence boost capped at <= +3.0 dB');
+
+const safeAirVoice = makeTestAnalysis({
+  kwRms: -18,
+  tpDb: -8,
+  noiseFloor: -68,
+  snr: 42,
+  sfm8k: 0.02,
+  pSib: -24,
+  bands: { presence: 0.01, sibilance: 0.01, lowMid: 0.12, rumble: 0.02 }
+});
+const safeAirWav = buildVoiceChain(safeAirVoice, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+const safeAirLossy = buildVoiceChain(safeAirVoice, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'lossy' });
+assert.ok(safeAirWav.effectiveSettings.eq.airGainDb <= SAFE_MODE_CAPS.voiceEqAirBoostMaxDb, 'Air Shelf capped at <= +1.2 dB');
+assert.ok(safeAirLossy.effectiveSettings.eq.airGainDb <= SAFE_MODE_CAPS.voiceEqAirBoostLossyMaxDb, 'Lossy Air Shelf capped at <= +1.0 dB');
+
+const safeDnFx = safeVoiceChain.effects.find(e => e.id === 'denoise');
+assert.ok(
+  safeDnFx.warning && safeDnFx.warning.includes('≤ 40%') && safeDnFx.warning.includes('不保證完全消除'),
+  'severe noise (> -42 dBFS) emits conservative DeNoise warning banner'
+);
+const severeNoiseText = formatReportText(makeState({ voice: severeNoisyMuddyVoice }));
+assert.ok(severeNoiseText.includes('不保證完全消除'), 'report text carries conservative DeNoise warning');
+assert.ok(!/Enhance\s*Speech/i.test(severeNoiseText), 'must never recommend black-box Enhance Speech');
+for (const tc of extremeCases) {
+  const txt = formatReportText(makeState({ voice: tc.voice, settings: tc.settings }));
+  assert.ok(!/Enhance\s*Speech/i.test(txt), `no Enhance Speech mention in ${tc.name}`);
+}
+
+// 13. Check 13: Step 3 Delivery QC Traffic-Light Verification & Before/After Reconciliation
+const qcPassAudio = makeTestAnalysis({
+  kwRms: -14.2,
+  tpDb: -3.1,
+  lra: 8.0,
+  dur: 30,
+  noiseFloor: -65,
+  bands: { lowMid: 0.13, sibilance: 0.04 }
+});
+const qcWarnAudio = makeTestAnalysis({
+  kwRms: -16.0,
+  tpDb: -2.7,
+  lra: 18.0,
+  dur: 30
+});
+const qcSquashedAudio = makeTestAnalysis({
+  kwRms: -14.0,
+  tpDb: -3.2,
+  lra: 2.0,
+  dur: 30
+});
+const qcFailAudio = makeTestAnalysis({
+  kwRms: -10.0,
+  tpDb: -2.0,
+  lra: 7.0,
+  dur: 30
+});
+
+const qcPassRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }, noisySibilantVoice);
+assert.equal(qcPassRes.overall.level, 'pass', 'compliant master scores green PASS');
+assert.ok(qcPassRes.lights.every(l => l.level === 'pass'), 'all 3 lights PASS for compliant master');
+assert.ok(qcPassRes.comparison && qcPassRes.comparison.rows.length === 6, 'Before vs After shows 6 reconciliation rows when Step 1 Voice exists');
+
+const qcSoloRes = evaluateDeliveryQc(qcPassAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }, null);
+assert.equal(qcSoloRes.comparison, null, 'comparison omitted safely when Step 1 Voice missing');
+
+const qcWarnRes = evaluateDeliveryQc(qcWarnAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+assert.equal(qcWarnRes.overall.level, 'warn', 'warning thresholds yield amber WARN');
+assert.equal(qcWarnRes.lights.find(l => l.id === 'peak').level, 'warn', '0.3 dB over targetTp triggers peak WARN');
+assert.equal(qcWarnRes.lights.find(l => l.id === 'loudness').level, 'warn', '2.0 dB below targetLufs triggers loudness WARN');
+assert.equal(qcWarnRes.lights.find(l => l.id === 'dynamics').level, 'warn', 'LRA > 15 LU triggers dynamics WARN');
+
+const qcSquashedRes = evaluateDeliveryQc(qcSquashedAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+assert.equal(qcSquashedRes.lights.find(l => l.id === 'dynamics').badge, '過度壓扁', 'LRA < 3 near ceiling triggers over-squashed WARN');
+
+const qcFailRes = evaluateDeliveryQc(qcFailAudio, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+assert.equal(qcFailRes.overall.level, 'fail', '> 0.5 dBTP and > 3 LU off yield red FAIL');
+assert.equal(qcFailRes.lights.find(l => l.id === 'peak').level, 'fail');
+assert.equal(qcFailRes.lights.find(l => l.id === 'loudness').level, 'fail');
+
+const qcNaturalRes = evaluateDeliveryQc(qcWarnAudio, { platform: PLATFORM_PRESETS.company_natural, outFmt: 'wav' });
+assert.equal(
+  qcNaturalRes.lights.find(l => l.id === 'loudness').level,
+  'pass',
+  'switching target from -14 to -16 LUFS turns -16.0 LUFS master loudness green PASS in real time'
+);
+
+const qcReportText = formatReportText({
+  ...makeState({ voice: noisySibilantVoice }),
+  tracks: {
+    voice: { filename: 'voice.wav', analysis: noisySibilantVoice },
+    bgm: null,
+    qc: { filename: 'final-export.wav', analysis: qcPassAudio }
+  }
+});
+assert.ok(qcReportText.includes('[步驟 3 · 交片紅綠燈複檢] final-export.wav'), 'full report text exports Step 3 QC results');
+
+// 14. Check 14: Speech segment spread warning across diagVoice, buildTrackReport, and formatReportText
+const spreadVoice = makeTestAnalysis({
+  segmentSpreadLu: 10.2,
+  speechSegmentWarning: true,
+  speechSegments: {
+    quietest: { startSec: 2.0, endSec: 5.0, peakSec: 3.5, lufs: -28.2 },
+    loudest: { startSec: 12.0, endSec: 15.0, peakSec: 13.5, lufs: -18.0 }
+  }
+});
+const spreadDiags = diagVoice(spreadVoice, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' });
+assert.ok(
+  spreadDiags.some(d => d.lvl === 'severe' && d.desc.includes('10.2 dB') && d.desc.includes('剪開單獨調 Clip Gain')),
+  'diagVoice raises severe segment spread warning'
+);
+const spreadState = makeState({ voice: spreadVoice });
+const spreadReport = buildTrackReport('voice', spreadState);
+assert.ok(spreadReport.segmentSpreadWarning.includes('10.2 dB'), 'buildTrackReport exposes segmentSpreadWarning banner text');
+assert.ok(formatReportText(spreadState).includes('剪開單獨調 Clip Gain'), 'formatReportText includes segment spread guidance');
+
 console.log('Report self-test passed');
-console.log(JSON.stringify({ ok: true, failures: [], checks: 11 }));
+console.log(JSON.stringify({ ok: true, failures: [], checks: 14 }));

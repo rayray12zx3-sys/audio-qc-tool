@@ -16,6 +16,7 @@ import {
   buildVoiceChain,
   diagBgm,
   diagVoice,
+  evaluateDeliveryQc,
   formatEffectCopyText,
   formatReportText,
   getEffectiveTp,
@@ -23,6 +24,7 @@ import {
 } from './rules/engine.js';
 import {
   renderChain,
+  renderDeliveryQc,
   renderDiags,
   renderEssentialSoundSection,
   renderFxList,
@@ -43,9 +45,10 @@ const state = {
   },
   tracks: {
     voice: null, // { filename, size, audioBuffer, analysis }
-    bgm: null
+    bgm: null,
+    qc: null
   },
-  runs: { voice: 0, bgm: 0 }
+  runs: { voice: 0, bgm: 0, qc: 0 }
 };
 
 let audioCtx = null;
@@ -153,7 +156,7 @@ function updateTransportUI(scope, currentSec = 0, durationSec = 0, playing = fal
 
   if (session?.analysis?.waveform) {
     const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
-    const resolved = resolveProblemMarkers(session.analysis, effTp);
+    const resolved = resolveProblemMarkers(session.analysis, effTp, { includeSegmentMarkers: scope === 'voice' });
     const ratio = isActiveTarget && dur > 0 ? currentSec / dur : 0;
     drawWaveform($('wf-' + scope), session.analysis.waveform, {
       trackId: scope,
@@ -169,7 +172,7 @@ player.onTimeUpdate = (cur, dur, playing) => {
   if (player.target) updateTransportUI(player.target, cur, dur, playing);
 };
 player.onEnded = () => {
-  ['voice', 'bgm'].forEach(sc => updateTransportUI(sc, player.target === sc ? player.segmentStart : 0, 0, false));
+  ['voice', 'bgm', 'qc'].forEach(sc => updateTransportUI(sc, player.target === sc ? player.segmentStart : 0, 0, false));
 };
 
 // ===== Step 2 Prerequisite Guard =====
@@ -218,7 +221,7 @@ function renderTrack(trackId) {
     ? diagVoice(a, state.settings)
     : diagBgm(a, state.settings, state.tracks.voice?.analysis || null);
   const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
-  const resolvedMarkers = resolveProblemMarkers(a, effTp);
+  const resolvedMarkers = resolveProblemMarkers(a, effTp, { includeSegmentMarkers: trackId === 'voice' });
 
   renderChain($('chain-' + trackId), chain.flags, trackId);
   renderTrackSummary($('sum-' + trackId), report);
@@ -290,8 +293,59 @@ function renderMix() {
   );
 }
 
+function renderQc() {
+  const session = state.tracks.qc;
+  const resEl = $('res-qc');
+  if (!session?.analysis) {
+    resEl?.classList.remove('show');
+    return;
+  }
+  const a = session.analysis;
+  const qcResult = evaluateDeliveryQc(a, state.settings, state.tracks.voice?.analysis || null);
+  renderDeliveryQc(
+    {
+      verdictEl: $('qcVerdict'),
+      lightsEl: $('qcLights'),
+      compareHintEl: $('qcCompareHint'),
+      compareWrapEl: $('qcCompareWrap'),
+      alignSummaryEl: $('qcAlignSummary'),
+      compareTableEl: $('qcCompare')
+    },
+    qcResult,
+    session.filename
+  );
+
+  const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
+  const resolvedMarkers = resolveProblemMarkers(a, effTp, { includeSegmentMarkers: false });
+  const seg = player.target === 'qc' ? player.getSegment() : null;
+  drawWaveform($('wf-qc'), a.waveform, {
+    trackId: 'qc',
+    progressRatio: player.target === 'qc' ? player.getCurrentTime() / Math.max(a.dur, 0.01) : 0,
+    durationSec: a.dur,
+    markers: resolvedMarkers.all,
+    activeSegment: seg && seg.active ? seg : null
+  });
+  renderWaveformMarkers($('wf-markers-qc'), resolvedMarkers.top, 'qc');
+
+  const hasAudio = Boolean(session.audioBuffer);
+  const playBtn = $('play-qc');
+  const loopBtn = $('loop-qc');
+  if (playBtn) {
+    playBtn.disabled = !hasAudio;
+    playBtn.title = hasAudio ? '播放目前選取或預設的 3 秒原音區段' : 'Preview 模式無音訊緩衝，上傳真實音檔即可查核成品原音';
+  }
+  if (loopBtn) loopBtn.disabled = !hasAudio;
+
+  const deltaEl = $('delta-qc');
+  if (deltaEl) {
+    deltaEl.textContent = `${a.kwRms.toFixed(1)} LUFS / ${a.tpDb.toFixed(1)} dBTP（目標 ${qcResult.targetLufs} / ${qcResult.targetTp.toFixed(1)}）`;
+  }
+  updateTransportUI('qc', player.target === 'qc' ? player.getCurrentTime() : 0, a.dur, player.isPlaying);
+  resEl?.classList.add('show');
+}
+
 function hasAnyAnalyzedTrack() {
-  return Boolean(state.tracks.voice?.analysis || state.tracks.bgm?.analysis);
+  return Boolean(state.tracks.voice?.analysis || state.tracks.bgm?.analysis || state.tracks.qc?.analysis);
 }
 
 function isCustomConfigValid() {
@@ -314,6 +368,7 @@ function rerenderAll() {
   renderTrack('voice');
   renderTrack('bgm');
   renderMix();
+  renderQc();
   updateCopyButtonState();
 }
 
@@ -429,6 +484,8 @@ async function handleFile(tid, file) {
     rerenderAll();
     if (tid === 'voice') {
       setTrackStatus(tid, '步驟 1 完成：已鎖定人聲目標與實測頻譜，可點擊波形查核 3 秒原音，或前往步驟 2 上傳 BGM。');
+    } else if (tid === 'qc') {
+      setTrackStatus(tid, '步驟 3 複檢完成：已依目前目標規範判定交片紅綠燈，可點擊紅燈爆音點直接試聽 3 秒成品原音。');
     } else if (state.tracks.voice?.analysis) {
       setTrackStatus(tid, '步驟 2 完成：已依步驟 1 人聲基準計算 Track Fader 與雙軌避讓 EQ。');
     } else {
@@ -599,6 +656,22 @@ function applyPreviewState() {
     lra: 9.5,
     bands: { vocalOverlap: 0.36, lowMid: 0.24, mid: 0.22 }
   });
+  const qcWinPeaks = new Float32Array(120).fill(-4.2);
+  const qcPreview = makeTestAnalysis({
+    kwRms: -14.2,
+    tpDb: -3.1,
+    smpPkDb: -3.2,
+    lra: 8.2,
+    noiseFloor: -63.0,
+    bands: { rumble: 0.03, lowMid: 0.14, presence: 0.06, sibilance: 0.04 },
+    problemTimeline: {
+      windowSec: 0.1,
+      windowPeakDb: qcWinPeaks,
+      sibilanceSegments: [],
+      noiseSegments: [],
+      segmentMarkers: []
+    }
+  });
 
   hideOverlay();
   if (preview === 'large-file') {
@@ -620,7 +693,12 @@ function applyPreviewState() {
     activateTrack('bgm');
     return;
   }
-  if (preview === 'voice' || preview === 'both') {
+  if (preview === 'error-qc') {
+    setTrackStatus('qc', '解碼失敗：Preview 狀態，模擬瀏覽器不支援此格式', true);
+    activateTrack('voice');
+    return;
+  }
+  if (preview === 'voice' || preview === 'both' || preview === 'qc') {
     $('fb-voice').classList.add('show');
     $('fn-voice').textContent = 'preview-voice.wav';
     $('fm-voice').textContent = '(Preview)';
@@ -631,6 +709,12 @@ function applyPreviewState() {
     $('fn-bgm').textContent = 'preview-bgm.wav';
     $('fm-bgm').textContent = '(Preview)';
     state.tracks.bgm = { filename: 'preview-bgm.wav', size: 0, audioBuffer: null, analysis: bgmPreview };
+  }
+  if (preview === 'qc') {
+    $('fb-qc').classList.add('show');
+    $('fn-qc').textContent = 'preview-delivery-qc.wav';
+    $('fm-qc').textContent = '(Preview)';
+    state.tracks.qc = { filename: 'preview-delivery-qc.wav', size: 0, audioBuffer: null, analysis: qcPreview };
   }
   rerenderAll();
   activateTrack(preview === 'bgm' ? 'bgm' : 'voice');
@@ -678,7 +762,7 @@ function bindWaveformAndMarkers(tid) {
         // Preview fallback without AudioBuffer: highlight segment visually
         const dur = session.analysis.dur || 1;
         const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
-        const resolved = resolveProblemMarkers(session.analysis, effTp);
+        const resolved = resolveProblemMarkers(session.analysis, effTp, { includeSegmentMarkers: tid === 'voice' });
         const endSec = clamp(timeSec + 3.0, 0, dur);
         drawWaveform($('wf-' + tid), session.analysis.waveform, {
           trackId: tid,
@@ -723,7 +807,9 @@ function bindSpaceShortcut() {
     if (target && target.closest('input, textarea, select, button, a, summary, [contenteditable], [role="button"], .drop')) {
       return;
     }
-    const activeTid = state.activeTrack;
+    const activeTid = (player.target && state.tracks[player.target]?.audioBuffer)
+      ? player.target
+      : state.activeTrack;
     const session = state.tracks[activeTid];
     if (!session?.audioBuffer) return;
     e.preventDefault();
@@ -738,8 +824,10 @@ function init() {
 
   bindDropZone('voice');
   bindDropZone('bgm');
+  bindDropZone('qc');
   bindWaveformAndMarkers('voice');
   bindWaveformAndMarkers('bgm');
+  bindWaveformAndMarkers('qc');
   bindDelegatedActions();
   bindSpaceShortcut();
 
@@ -782,6 +870,8 @@ function init() {
         const det = $('essentialSoundDetails');
         if (det) det.open = true;
         $('mixSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (t === 'qc') {
+        $('qcSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else {
         activateTrack(t);
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -824,7 +914,7 @@ function init() {
   }));
 
   // Raw Inspection Player controls
-  ['voice', 'bgm'].forEach(scope => {
+  ['voice', 'bgm', 'qc'].forEach(scope => {
     $('play-' + scope)?.addEventListener('click', () => {
       const buf = state.tracks[scope]?.audioBuffer;
       if (buf) player.togglePlay(scope, buf);
@@ -837,17 +927,18 @@ function init() {
 
   $('cancel-voice')?.addEventListener('click', () => cancelAnalysis('voice'));
   $('cancel-bgm')?.addEventListener('click', () => cancelAnalysis('bgm'));
+  $('cancel-qc')?.addEventListener('click', () => cancelAnalysis('qc'));
 
   $('copyBtn').addEventListener('click', () => void copyReport());
 
   // Responsive waveform redraw & sticky topbar height sync
   window.addEventListener('resize', () => {
     syncTopbarHeightVar();
-    ['voice', 'bgm'].forEach(tid => {
+    ['voice', 'bgm', 'qc'].forEach(tid => {
       const session = state.tracks[tid];
       if (session?.analysis?.waveform) {
         const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
-        const resolved = resolveProblemMarkers(session.analysis, effTp);
+        const resolved = resolveProblemMarkers(session.analysis, effTp, { includeSegmentMarkers: tid === 'voice' });
         const seg = player.target === tid ? player.getSegment() : null;
         drawWaveform($('wf-' + tid), session.analysis.waveform, {
           trackId: tid,

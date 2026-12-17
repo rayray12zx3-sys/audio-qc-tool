@@ -68,6 +68,7 @@ export function renderTrackSummary(container, report) {
         <span>PR 軌道順序：${escapeHtml(report.priority)}</span>
       </div>
       ${report.channelCaveat ? `<div class="summary-caveat">注意：${escapeHtml(report.channelCaveat)}</div>` : ''}
+      ${report.segmentSpreadWarning ? `<div class="summary-warn-banner" role="alert"><strong>分段調音警告：</strong>${escapeHtml(report.segmentSpreadWarning)}</div>` : ''}
     </div>
     <div class="summary-grid">
       ${report.measurements.map(m => `
@@ -239,6 +240,7 @@ export function renderFxList(container, effects, scope) {
           </div>
         </div>
         <div class="fxbody">
+          ${f.warning ? `<div class="fx-warning" role="note"><strong>保守提醒：</strong>${escapeHtml(f.warning)}</div>` : ''}
           <table class="p">
             <thead><tr><th>PR 參數項目</th><th>建議設定值</th><th>調整原因（為什麼是這個數值）</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -290,3 +292,71 @@ export function renderEssentialSoundSection(elements, va, ba, duckPlan) {
 }
 
 export const renderMixSection = renderEssentialSoundSection;
+
+export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
+  if (!elements || !qcResult) return;
+  const { verdictEl, lightsEl, compareHintEl, compareWrapEl, alignSummaryEl, compareTableEl } = elements;
+  const overall = qcResult.overall;
+
+  if (verdictEl) {
+    verdictEl.className = `qc-verdict is-${overall.level}`;
+    verdictEl.innerHTML = `
+      <div class="qc-verdict-main">
+        <span class="qc-light-dot is-${escapeHtml(overall.level)}" aria-hidden="true"></span>
+        <span class="qc-verdict-label">${escapeHtml(overall.label)}</span>
+        ${qcFilename ? `<span class="sep" aria-hidden="true">·</span><span class="summary-file">${escapeHtml(qcFilename)}</span>` : ''}
+      </div>
+      <div class="qc-verdict-sub">目標規範：${escapeHtml(qcResult.targetLabel)}（${qcResult.targetLufs} LUFS / ${qcResult.targetTp.toFixed(1)} dBTP）</div>`;
+  }
+
+  if (lightsEl) {
+    lightsEl.innerHTML = (qcResult.lights || []).map(light => `
+      <article class="qc-light-card is-${escapeHtml(light.level)}">
+        <div class="qc-light-head">
+          <div class="qc-light-title">
+            <span class="qc-light-dot is-${escapeHtml(light.level)}" aria-hidden="true"></span>
+            <span>${escapeHtml(light.title)}</span>
+          </div>
+          <span class="qc-light-badge is-${escapeHtml(light.level)}">${escapeHtml(light.badge)}</span>
+        </div>
+        <div class="qc-light-val">${escapeHtml(light.valueText)}</div>
+        <div class="qc-light-detail">${escapeHtml(light.detail)}</div>
+      </article>
+    `).join('');
+  }
+
+  if (qcResult.comparison) {
+    if (compareHintEl) compareHintEl.hidden = true;
+    if (compareWrapEl) compareWrapEl.hidden = false;
+    if (alignSummaryEl) alignSummaryEl.textContent = qcResult.comparison.alignmentSummary;
+    if (compareTableEl) {
+      const rowsHtml = qcResult.comparison.rows.map(row => {
+        const cls = row.statusLevel === 'pass' ? 'sev-good' : row.statusLevel === 'warn' ? 'sev-warn' : row.statusLevel === 'fail' ? 'sev-bad' : 'sev-muted';
+        return `
+          <tr>
+            <td>${escapeHtml(row.metric)}</td>
+            <td class="num-cell">${escapeHtml(row.before)}</td>
+            <td class="num-cell">${escapeHtml(row.after)}</td>
+            <td class="num-cell">${escapeHtml(row.delta)}</td>
+            <td><span class="status-text ${cls}">${escapeHtml(row.status)}</span></td>
+          </tr>`;
+      }).join('');
+      compareTableEl.innerHTML = `
+        <table class="qc-compare-table">
+          <thead>
+            <tr>
+              <th>指標項目</th>
+              <th>改前（步驟 1 原音）</th>
+              <th>改後（PR 匯出成品）</th>
+              <th>變化量</th>
+              <th>對帳判定</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    }
+  } else {
+    if (compareHintEl) compareHintEl.hidden = false;
+    if (compareWrapEl) compareWrapEl.hidden = true;
+  }
+}
