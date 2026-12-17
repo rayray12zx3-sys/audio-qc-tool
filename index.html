@@ -3,7 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PR / AU 新手調音建議工具</title>
+<title>音訊自動調音與輸出工作站 · PR / AU 調音工具</title>
+<meta name="description" content="瀏覽器本機執行的一站式音檔分析、即時 A/B 試聽調音、無損 WAV 直接輸出與 Premiere Pro / Audition 參數建議工作站。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -13,141 +17,310 @@
   <div class="ld-msg" id="ldMsg">智慧調音分析中，請勿關閉網頁…</div>
 </div>
 
-<div class="wrap">
-<header>
-  <p class="eyebrow">Audio Tuning Guide · Premiere Pro / Audition</p>
-  <div class="title-row">
-    <h1>PR / AU 新手調音建議工具</h1>
-    <span class="version-badge" id="versionBadge" aria-label="工具版本"></span>
+<!-- Top Console Bar (3-zone contract) -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <a href="./" class="brand-mark">音訊調音工作站</a>
+    <nav class="topnav" aria-label="主要工作區">
+      <button type="button" class="nav-link" data-nav-track="voice">人聲處理</button>
+      <button type="button" class="nav-link" data-nav-track="bgm">BGM 配樂</button>
+      <button type="button" class="nav-link" data-nav-track="mix">時間軸 Ducking 參考</button>
+    </nav>
+    <div class="top-actions">
+      <button type="button" id="copyBtn" class="btn-secondary">複製完整報告</button>
+    </div>
   </div>
-  <p class="desc">本工具在瀏覽器本機執行，音訊檔案不會上傳至任何伺服器。上傳人聲或 BGM 後，系統透過
-  <b>K-Weighting 近似響度分析</b>與 <b>STFT 1/3 Octave 頻譜分析</b>，估算電平、動態範圍、
-  頻段分布、Estimated True Peak（4x 插值近似）、削頂爆音、零交叉率及靜音比例。
-  依你設定的目標響度區間，自動推算 Premiere Pro / Audition 各效果器（Clip Gain、Dynamics、Hard Limiter、
-  Essential Sound Ducking）的初始進場參數。<span class="note">（數值為調音起點 Starting Point，不取代專業 loudness meter；最終聽感以耳機微調為準）</span></p>
 </header>
 
-<!-- 目標發布平台 & 格式選擇 -->
-<div class="trange">
-  <div class="trange-row" style="flex-wrap:wrap;gap:10px;">
-    <label class="trange-lbl" for="platformSel">常用響度起始目標</label>
-    <select id="platformSel" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer;">
-      <option value="youtube" selected>Online / Streaming（−14 LUFS / −1.0 dBTP）</option>
-      <option value="podcast">Spoken / Podcast（−16 LUFS / −1.0 dBTP）</option>
-      <option value="social">Short-form（−11 LUFS / −1.0 dBTP）</option>
-      <option value="broadcast">Broadcast-style reference（−23 LUFS / −2.0 dBTP）</option>
-      <option value="custom">自訂</option>
-    </select>
-    <label class="trange-lbl" for="outFmtSel" style="margin-left:8px;">預期輸出格式</label>
-    <select id="outFmtSel" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer;">
-      <option value="wav" selected>無損 PCM / WAV</option>
-      <option value="lossy">有損壓縮 MP3 / AAC</option>
-    </select>
-    <label class="trange-lbl" for="duckTypeSel" style="margin-left:8px;">內容類型</label>
-    <select id="duckTypeSel" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer;">
-      <option value="vlog" selected>Vlog / 輕鬆內容</option>
-      <option value="podcast">Podcast / 訪談</option>
-    </select>
-  </div>
-  <div class="custom-row" id="customRow">
-    <label for="cLufs">目標 LUFS：</label><input type="number" id="cLufs" value="-16" min="-60" max="0" step="0.1" aria-describedby="customError"> LUFS
-    <label for="cTp">True Peak：</label><input type="number" id="cTp" value="-1.0" min="-10" max="0" step="0.5" aria-describedby="customError"> dBTP
-  </div>
-  <div class="input-error" id="customError" role="alert" aria-live="polite" hidden></div>
-  <div class="trange-info">
-    <span>目標：<b id="rDisp">−14 LUFS</b></span>
-    <span>True Peak 上限：<b id="mDisp">−1.0 dBTP</b></span>
-    <span class="note">單位 LUFS（Estimated；供調音起點參考，最終發布請以專業 meter 複核）</span>
-  </div>
-</div>
-
-<!-- Tabs -->
-<div class="tabs" role="tablist" aria-label="分析軌道">
-  <button class="tab active" data-track="voice" role="tab" id="tab-voice" aria-selected="true" aria-controls="panel-voice" tabindex="0"><span class="dot"></span>人聲 Voice<span class="badge" id="badge-voice">已分析</span></button>
-  <button class="tab" data-track="bgm" role="tab" id="tab-bgm" aria-selected="false" aria-controls="panel-bgm" tabindex="-1"><span class="dot"></span>BGM 配樂<span class="badge" id="badge-bgm">已分析</span></button>
-</div>
-
-<!-- 人聲面板 -->
-<div class="panel active" id="panel-voice" data-track="voice" role="tabpanel" aria-labelledby="tab-voice">
-  <div class="chain-wrap">
-    <div class="chain-lbl">效果鏈流程（點擊亮節點可捲動至對應參數卡）</div>
-    <div class="chain-flow" id="chain-voice"></div>
-  </div>
-  <div class="drop" id="drop-voice" role="button" tabindex="0" aria-controls="fi-voice" aria-label="選擇人聲音訊檔">
-    <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><rect x="4" y="15" width="16" height="6" rx="2"/></svg></div>
-    <div class="dt">拖曳人聲音訊到這裡，或點擊選擇</div>
-    <div class="dh">支援 WAV / MP3 / M4A / AAC / FLAC / MP4 ⋯ 瀏覽器能解碼即可</div>
-    <input type="file" class="fi" id="fi-voice" accept="audio/*,video/mp4">
-  </div>
-  <div class="filebar" id="fb-voice"><span><b id="fn-voice"></b> <span id="fm-voice"></span></span><button class="rl" data-t="fi-voice">重新選擇</button></div>
-  <div class="status" id="st-voice" role="status" aria-live="polite"></div>
-  <section class="result" id="res-voice" role="region" aria-label="人聲分析結果">
-    <div class="blk">總結建議</div>
-    <div class="summary-panel" id="sum-voice"></div>
-    <div class="blk">估算數據</div>
-    <div class="mgrid" id="mg-voice"></div>
-    <div class="blk">波形圖</div>
-    <div class="wf-wrap"><canvas class="wf" id="wf-voice"></canvas></div>
-    <div class="blk">1/3 Octave 頻譜分布</div>
-    <div class="spec" id="sp-voice"></div>
-    <div class="blk">聲學問題診斷</div>
-    <div id="dl-voice"></div>
-    <div class="blk">PR / AU 效果器建議</div>
-    <div id="fl-voice"></div>
+<main class="wrap">
+  <section class="intro-block">
+    <div class="intro-meta">
+      <span>瀏覽器本機處理 · 音檔不上傳</span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span id="versionBadge" aria-label="工具版本"></span>
+    </div>
+    <h1>分軌精準客製化調音與無損 WAV 輸出</h1>
+    <p class="desc">
+      於背景 Web Worker 執行 <b>K-Weighting 響度</b>、<b>4x True Peak</b> 與 <b>STFT 1/3 Octave 頻譜分析</b>，依實測超標幅度與頻譜集中度連續計算專屬 EQ、Q 值與壓縮參數，支援即時 <b>Original / Tuned A/B 試聽</b>。確認聽感後分別<b>獨立輸出人聲 WAV 與 BGM WAV</b>（保留 PR / AU 時間軸裁切彈性），並同步提供雙軌頻譜比對與時間軸 Ducking 指引。
+    </p>
   </section>
-</div>
 
-<!-- BGM 面板 -->
-<div class="panel" id="panel-bgm" data-track="bgm" role="tabpanel" aria-labelledby="tab-bgm" hidden>
-  <div class="chain-wrap">
-    <div class="chain-lbl">效果鏈流程（點擊亮節點可捲動至對應參數卡）</div>
-    <div class="chain-flow" id="chain-bgm"></div>
-  </div>
-  <div class="drop" id="drop-bgm" role="button" tabindex="0" aria-controls="fi-bgm" aria-label="選擇 BGM 音訊檔">
-    <div class="di"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
-    <div class="dt">拖曳 BGM 音訊到這裡，或點擊選擇</div>
-    <div class="dh">建議上傳五分鐘內的代表片段，供與人聲比對混音電平</div>
-    <input type="file" class="fi" id="fi-bgm" accept="audio/*,video/mp4">
-  </div>
-  <div class="filebar" id="fb-bgm"><span><b id="fn-bgm"></b> <span id="fm-bgm"></span></span><button class="rl" data-t="fi-bgm">重新選擇</button></div>
-  <div class="status" id="st-bgm" role="status" aria-live="polite"></div>
-  <section class="result" id="res-bgm" role="region" aria-label="BGM 分析結果">
-    <div class="blk">總結建議</div>
-    <div class="summary-panel" id="sum-bgm"></div>
-    <div class="blk">估算數據</div>
-    <div class="mgrid" id="mg-bgm"></div>
-    <div class="blk">波形圖</div>
-    <div class="wf-wrap"><canvas class="wf" id="wf-bgm"></canvas></div>
-    <div class="blk">1/3 Octave 頻譜分布</div>
-    <div class="spec" id="sp-bgm"></div>
-    <div class="blk">聲學問題診斷</div>
-    <div id="dl-bgm"></div>
-    <div class="blk">PR / AU 效果器建議（BGM 專用）</div>
-    <div id="fl-bgm"></div>
+  <!-- Target & Export Configuration Bar -->
+  <section class="trange" aria-label="目標響度與輸出設定">
+    <div class="trange-grid">
+      <div class="field">
+        <label class="field-lbl" for="platformSel">常用響度起始目標</label>
+        <select id="platformSel">
+          <option value="youtube" selected>Online / Streaming（−14 LUFS / −1.0 dBTP）</option>
+          <option value="podcast">Spoken / Podcast（−16 LUFS / −1.0 dBTP）</option>
+          <option value="social">Short-form（−11 LUFS / −1.0 dBTP）</option>
+          <option value="broadcast">Broadcast-style reference（−23 LUFS / −2.0 dBTP）</option>
+          <option value="custom">自訂目標</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-lbl" for="outFmtSel">預期輸出格式</label>
+        <select id="outFmtSel">
+          <option value="wav" selected>無損 PCM / WAV</option>
+          <option value="lossy">有損壓縮 MP3 / AAC</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-lbl" for="duckTypeSel">內容類型</label>
+        <select id="duckTypeSel">
+          <option value="vlog" selected>Vlog / 輕鬆內容</option>
+          <option value="podcast">Podcast / 訪談</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-lbl" for="bitDepthSel">WAV 匯出位元深度</label>
+        <select id="bitDepthSel">
+          <option value="24" selected>24-bit PCM（錄音室標準）</option>
+          <option value="16">16-bit PCM（相容性最高）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="custom-row" id="customRow">
+      <label for="cLufs">目標 LUFS</label>
+      <input type="number" id="cLufs" value="-16" min="-60" max="0" step="0.1" aria-describedby="customError">
+      <span class="unit">LUFS</span>
+      <label for="cTp">True Peak 上限</label>
+      <input type="number" id="cTp" value="-1.0" min="-10" max="0" step="0.5" aria-describedby="customError">
+      <span class="unit">dBTP</span>
+    </div>
+    <div class="input-error" id="customError" role="alert" aria-live="polite" hidden></div>
+
+    <div class="trange-info">
+      <span>目前目標：<b id="rDisp">−14 LUFS</b></span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span>峰值上限：<b id="mDisp">−1.0 dBTP</b></span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span class="note">數值為瀏覽器端近似估算；匯出後將自動執行後測驗證</span>
+    </div>
   </section>
-</div>
 
-<!-- 混音區塊 -->
-<div style="margin-top:36px;">
-  <div class="blk">人聲 × BGM 混音建議</div>
-  <div class="mix-empty" id="mixEmpty">請先分析人聲與 BGM 兩軌，才能產出混音（Ducking）建議</div>
-  <div id="mixSec" style="display:none;">
-    <div class="mbars" id="mixBars"></div>
-    <div id="mixNote"></div>
-    <div class="blk">PR / AU 混音設定</div>
-    <div id="fl-mix"></div>
+  <!-- Track Tabs -->
+  <div class="tabs" role="tablist" aria-label="分析軌道">
+    <button type="button" class="tab active" data-track="voice" role="tab" id="tab-voice" aria-selected="true" aria-controls="panel-voice" tabindex="0">
+      人聲 Voice
+      <span class="tab-state" id="badge-voice">已就緒</span>
+    </button>
+    <button type="button" class="tab" data-track="bgm" role="tab" id="tab-bgm" aria-selected="false" aria-controls="panel-bgm" tabindex="-1">
+      BGM 配樂
+      <span class="tab-state" id="badge-bgm">已就緒</span>
+    </button>
   </div>
-</div>
 
-<div class="actions">
-  <button id="copyBtn">
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
-    複製完整報告
-  </button>
-</div>
-</div><!-- /wrap -->
+  <!-- Voice Panel -->
+  <div class="panel active" id="panel-voice" data-track="voice" role="tabpanel" aria-labelledby="tab-voice">
+    <div class="chain-wrap">
+      <div class="chain-lbl">標準效果鏈順序（點擊啟用節點可快速跳轉微調）</div>
+      <div class="chain-flow" id="chain-voice"></div>
+    </div>
 
-<script src="audio-analysis.js"></script>
-<script src="app.js"></script>
+    <div class="drop" id="drop-voice" role="button" tabindex="0" aria-controls="fi-voice" aria-label="選擇人聲音訊檔">
+      <div class="di" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><rect x="4" y="15" width="16" height="6" rx="2"/></svg>
+      </div>
+      <div class="dt">拖曳人聲音訊到這裡，或點擊選擇檔案</div>
+      <div class="dh">支援 WAV / MP3 / M4A / AAC / FLAC / MP4（上限 128 MiB · 5 分鐘內代表片段）</div>
+      <input type="file" class="fi" id="fi-voice" accept="audio/*,video/mp4">
+    </div>
+
+    <div class="filebar" id="fb-voice">
+      <span><b id="fn-voice"></b> <span id="fm-voice"></span></span>
+      <button type="button" class="rl" data-t="fi-voice">更換檔案</button>
+    </div>
+
+    <div class="progress-box" id="prog-voice" hidden role="status" aria-live="polite">
+      <div class="progress-head">
+        <span id="prog-lbl-voice">準備分析…</span>
+        <div class="progress-right">
+          <span class="progress-pct" id="prog-pct-voice">0%</span>
+          <button type="button" class="btn-ghost-sm" id="cancel-voice">取消</button>
+        </div>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="prog-fill-voice"></div></div>
+    </div>
+
+    <div class="status" id="st-voice" role="status" aria-live="polite"></div>
+
+    <section class="result" id="res-voice" role="region" aria-label="人聲分析結果">
+      <!-- Live A/B Audition & Direct WAV Export Console -->
+      <div class="audition-bar">
+        <div class="audition-left">
+          <button type="button" class="btn-primary-sm" id="play-voice">試聽播放</button>
+          <div class="ab-group" role="group" aria-label="A/B 試聽切換">
+            <button type="button" class="ab-btn" data-mode="original">原始訊號</button>
+            <button type="button" class="ab-btn active" data-mode="tuned">調音結果</button>
+          </div>
+          <span class="time-readout" id="time-voice">0:00 / 0:00</span>
+          <span class="delta-readout" id="delta-voice"></span>
+        </div>
+        <div class="audition-right">
+          <button type="button" class="btn-accent" id="export-voice">獨立輸出人聲 WAV</button>
+        </div>
+      </div>
+
+      <div class="progress-box" id="prog-export-voice" hidden role="status" aria-live="polite">
+        <div class="progress-head">
+          <span id="prog-lbl-export-voice">準備輸出 WAV…</span>
+          <div class="progress-right">
+            <span class="progress-pct" id="prog-pct-export-voice">0%</span>
+            <button type="button" class="btn-ghost-sm" id="cancel-export-voice">取消</button>
+          </div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="prog-fill-export-voice"></div></div>
+      </div>
+
+      <div class="verify-panel" id="verify-voice" hidden></div>
+
+      <div class="wf-wrap">
+        <canvas class="wf" id="wf-voice" title="點擊波形可跳轉試聽位置"></canvas>
+      </div>
+
+      <div class="blk"><span>總結摘要</span></div>
+      <div class="summary-panel" id="sum-voice"></div>
+
+      <div class="blk">
+        <span>調音效果鏈微調與 PR / AU 參數</span>
+        <button type="button" class="btn-ghost-sm" id="reset-voice">重設為建議值</button>
+      </div>
+      <div id="fl-voice"></div>
+
+      <div class="blk"><span>聲學診斷</span></div>
+      <div id="dl-voice"></div>
+
+      <div class="blk"><span>估算量測數據</span></div>
+      <div class="mgrid" id="mg-voice"></div>
+
+      <div class="blk"><span>1/3 Octave 頻譜分布</span></div>
+      <div class="spec" id="sp-voice"></div>
+    </section>
+  </div>
+
+  <!-- BGM Panel -->
+  <div class="panel" id="panel-bgm" data-track="bgm" role="tabpanel" aria-labelledby="tab-bgm" hidden>
+    <div class="chain-wrap">
+      <div class="chain-lbl">BGM 處理與避讓順序（點擊啟用節點可快速跳轉微調）</div>
+      <div class="chain-flow" id="chain-bgm"></div>
+    </div>
+
+    <div class="drop" id="drop-bgm" role="button" tabindex="0" aria-controls="fi-bgm" aria-label="選擇 BGM 音訊檔">
+      <div class="di" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      </div>
+      <div class="dt">拖曳 BGM 配樂到這裡，或點擊選擇檔案</div>
+      <div class="dh">匯入後將與人聲交叉比對頻譜遮蔽，並可選擇輸出電平模式獨立匯出 BGM WAV</div>
+      <input type="file" class="fi" id="fi-bgm" accept="audio/*,video/mp4">
+    </div>
+
+    <div class="filebar" id="fb-bgm">
+      <span><b id="fn-bgm"></b> <span id="fm-bgm"></span></span>
+      <button type="button" class="rl" data-t="fi-bgm">更換檔案</button>
+    </div>
+
+    <div class="progress-box" id="prog-bgm" hidden role="status" aria-live="polite">
+      <div class="progress-head">
+        <span id="prog-lbl-bgm">準備分析…</span>
+        <div class="progress-right">
+          <span class="progress-pct" id="prog-pct-bgm">0%</span>
+          <button type="button" class="btn-ghost-sm" id="cancel-bgm">取消</button>
+        </div>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="prog-fill-bgm"></div></div>
+    </div>
+
+    <div class="status" id="st-bgm" role="status" aria-live="polite"></div>
+
+    <section class="result" id="res-bgm" role="region" aria-label="BGM 分析結果">
+      <div class="audition-bar">
+        <div class="audition-left">
+          <button type="button" class="btn-primary-sm" id="play-bgm">試聽播放</button>
+          <div class="ab-group" role="group" aria-label="A/B 試聽切換">
+            <button type="button" class="ab-btn" data-mode="original">原始訊號</button>
+            <button type="button" class="ab-btn active" data-mode="tuned">調音結果</button>
+          </div>
+          <span class="time-readout" id="time-bgm">0:00 / 0:00</span>
+          <span class="delta-readout" id="delta-bgm"></span>
+        </div>
+        <div class="audition-right">
+          <div class="bgm-mode-inline">
+            <label class="inline-lbl" for="bgmLevelModeSel">輸出電平</label>
+            <select id="bgmLevelModeSel" aria-label="BGM 輸出電平模式">
+              <option value="keep" selected>保留原曲響度</option>
+              <option value="reference">對齊無對白基準</option>
+              <option value="bed">直接輸出對白墊底電平</option>
+            </select>
+          </div>
+          <button type="button" class="btn-accent" id="export-bgm">獨立輸出 BGM WAV</button>
+        </div>
+      </div>
+
+      <div class="progress-box" id="prog-export-bgm" hidden role="status" aria-live="polite">
+        <div class="progress-head">
+          <span id="prog-lbl-export-bgm">準備輸出 WAV…</span>
+          <div class="progress-right">
+            <span class="progress-pct" id="prog-pct-export-bgm">0%</span>
+            <button type="button" class="btn-ghost-sm" id="cancel-export-bgm">取消</button>
+          </div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="prog-fill-export-bgm"></div></div>
+      </div>
+
+      <div class="verify-panel" id="verify-bgm" hidden></div>
+
+      <div class="wf-wrap">
+        <canvas class="wf" id="wf-bgm" title="點擊波形可跳轉試聽位置"></canvas>
+      </div>
+
+      <div class="blk"><span>總結摘要</span></div>
+      <div class="summary-panel" id="sum-bgm"></div>
+
+      <div class="blk">
+        <span>BGM 效果鏈微調與 PR / AU 參數</span>
+        <button type="button" class="btn-ghost-sm" id="reset-bgm">重設為建議值</button>
+      </div>
+      <div id="fl-bgm"></div>
+
+      <div class="blk"><span>聲學診斷</span></div>
+      <div id="dl-bgm"></div>
+
+      <div class="blk"><span>估算量測數據</span></div>
+      <div class="mgrid" id="mg-bgm"></div>
+
+      <div class="blk"><span>1/3 Octave 頻譜分布</span></div>
+      <div class="spec" id="sp-bgm"></div>
+    </section>
+  </div>
+
+  <!-- PR / AU Timeline Ducking Reference Section -->
+  <section class="mix-section" id="mixSection" aria-label="PR / AU 時間軸分軌混音與 Ducking 參考">
+    <div class="blk">
+      <span>PR / AU 時間軸分軌混音與 Ducking 參考</span>
+      <div class="mix-controls-inline">
+        <label class="inline-lbl" for="mixAlignSel">人聲參考基準</label>
+        <select id="mixAlignSel">
+          <option value="target" selected>對齊人聲調音目標（建議）</option>
+          <option value="raw">對齊原始人聲響度</option>
+        </select>
+        <button type="button" class="btn-ghost-sm" id="reset-mix">重設參考值</button>
+      </div>
+    </div>
+
+    <div class="mix-empty" id="mixEmpty">
+      請先完成人聲與 BGM 兩軌分析，系統將自動比對雙軌頻譜遮蔽並提供 Premiere Pro / Audition 時間軸 Ducking 參考（兩軌各自獨立輸出無損 WAV，自由於時間軸對齊與裁切）。
+    </div>
+
+    <div id="mixSec" hidden>
+      <div class="mbars" id="mixBars"></div>
+      <div id="mixNote"></div>
+      <div id="fl-mix"></div>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>

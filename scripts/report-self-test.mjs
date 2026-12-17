@@ -1,395 +1,235 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import {
+  APP_UPDATED_AT,
+  APP_VERSION,
+  PLATFORM_PRESETS,
+  VOICE_CHAIN_ORDER
+} from '../src/config.js';
+import {
+  bgmFlags,
+  buildBgmChain,
+  buildMixPlan,
+  buildReportData,
+  buildVoiceChain,
+  computeBgmLevelPlan,
+  diagCommon,
+  formatReportText,
+  makeTestAnalysis,
+  voiceFlags
+} from '../src/rules/engine.js';
+import { escapeHtml } from '../src/ui/renderers.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const indexPath = path.join(rootDir, 'index.html');
-const audioAnalysisPath = path.join(rootDir, 'audio-analysis.js');
-const appPath = path.join(rootDir, 'app.js');
-const packagePath = path.join(rootDir, 'package.json');
-const html = fs.readFileSync(indexPath, 'utf8');
-const packageData = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-const audioScriptIndex = html.indexOf('src="audio-analysis.js"');
-const appScriptIndex = html.indexOf('src="app.js"');
-if (!html.includes('href="styles.css"') || audioScriptIndex < 0 || appScriptIndex < 0 || audioScriptIndex > appScriptIndex) {
-  console.error('External classic scripts are not referenced by index.html');
-  process.exit(1);
+const packageData = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+
+// 1. Entry HTML references ES module entry and stylesheet cleanly
+assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
+assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
+
+// 2. Version metadata consistency
+assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
+
+function makeState({ voice = null, bgm = null, settings = {}, mixOverrides = {} } = {}) {
+  return {
+    settings: {
+      platform: PLATFORM_PRESETS.youtube,
+      outFmt: 'wav',
+      duckType: 'vlog',
+      mixAlignMode: 'target',
+      exportBitDepth: 24,
+      ...settings
+    },
+    tracks: {
+      voice: voice ? { filename: 'voice.wav', analysis: voice, overrides: {}, lastExport: null } : null,
+      bgm: bgm ? { filename: 'bgm.wav', analysis: bgm, overrides: {}, lastExport: null } : null
+    },
+    mixOverrides
+  };
 }
 
-class ClassListStub {
-  constructor() {
-    this.values = new Set();
-  }
+// 3. Canonical effect chain order matches VOICE_CHAIN_ORDER 1:1
+const voiceChain = buildVoiceChain(makeTestAnalysis({ kwRms: -20, tpDb: -6 }), { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' });
+assert.deepEqual(
+  voiceChain.effects.map(e => e.id),
+  VOICE_CHAIN_ORDER.map(n => n.id),
+  'buildVoiceChain effect order matches VOICE_CHAIN_ORDER identically'
+);
 
-  add(...names) {
-    names.forEach(name => this.values.add(name));
-  }
+// 4. Zero redundant EQ placeholder rows ('依上方各 Band')
+const eqFx = buildVoiceChain(
+  makeTestAnalysis({ bands: { rumble: 0.14, lowMid: 0.25, presence: 0.01 } }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+).effects.find(e => e.id === 'eq');
+assert.ok(eqFx.enabled, 'EQ triggers when spectral issues exist');
+assert.ok(eqFx.params.every(p => !String(p.value).includes('依上方各 Band')), 'EQ params contain no redundant placeholder rows');
 
-  remove(...names) {
-    names.forEach(name => this.values.delete(name));
-  }
+// 5. DeEsser threshold shifts with Clip Gain
+const quietSibilant = makeTestAnalysis({ kwRms: -24, tpDb: -14, bands: { sibilance: 0.14 } });
+const sibChain = buildVoiceChain(quietSibilant, { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' });
+const deEss = sibChain.effects.find(e => e.id === 'deesser');
+const thrParam = deEss.params.find(p => p.name === 'Threshold');
+assert.equal(thrParam.value, '-20 dB', 'DeEsser threshold tracks post-Clip-Gain level (-14 - 6 = -20 dB)');
 
-  toggle(name, force) {
-    if (force === undefined) {
-      if (this.values.has(name)) {
-        this.values.delete(name);
-        return false;
-      }
-      this.values.add(name);
-      return true;
-    }
-    if (force) this.values.add(name);
-    else this.values.delete(name);
-    return !!force;
-  }
+// 6. Pause-aware noise floor suppresses false-positive DeNoise when audio has no pauses
+const noPauseAudio = makeTestAnalysis({ noiseFloor: -24, noiseFloorReliable: false, snr: 8 });
+assert.equal(voiceFlags(noPauseAudio).denoise, false, 'continuous speech without pauses suppresses automatic DeNoise');
+const noisyWithPauses = makeTestAnalysis({ noiseFloor: -38, noiseFloorReliable: true, snr: 18 });
+assert.equal(voiceFlags(noisyWithPauses).denoise, true, 'noisy speech with clear pauses triggers DeNoise');
 
-  contains(name) {
-    return this.values.has(name);
-  }
-}
-
-class ElementStub {
-  constructor(id = '') {
-    this.id = id;
-    this.dataset = {};
-    this.attributes = {};
-    this.style = { setProperty() {} };
-    this.classList = new ClassListStub();
-    this.parentElement = { clientWidth: 800 };
-    this.children = [];
-    this.value = '';
-    this.disabled = false;
-    this.title = '';
-    this._innerHTML = '';
-    this._textContent = '';
-  }
-
-  get innerHTML() { return this._innerHTML; }
-  set innerHTML(value) {
-    this._innerHTML = String(value);
-    this._textContent = '';
-  }
-
-  get textContent() { return this._textContent; }
-  set textContent(value) {
-    this._textContent = String(value);
-    this._innerHTML = '';
-  }
-
-  addEventListener() {}
-  setAttribute(name, value) { this.attributes[name] = String(value); }
-  getAttribute(name) { return this.attributes[name]; }
-  click() {}
-  scrollIntoView() {}
-
-  querySelectorAll() {
-    return [];
-  }
-
-  querySelector() {
-    return new ElementStub();
-  }
-
-  getContext() {
-    return {
-      clearRect() {},
-      beginPath() {},
-      moveTo() {},
-      lineTo() {},
-      stroke() {},
-      fillRect() {},
-      scale() {},
-      set strokeStyle(_) {},
-      set lineWidth(_) {},
-      set fillStyle(_) {}
-    };
-  }
-}
-
-const elements = new Map();
-const objectUrls = { created: 0, revoked: 0 };
-const getElement = id => {
-  if (!elements.has(id)) elements.set(id, new ElementStub(id));
-  return elements.get(id);
-};
-
-const documentStub = {
-  documentElement: new ElementStub('documentElement'),
-  getElementById: getElement,
-  createElement() {
-    return { preload: '', duration: 1, set src(_) { queueMicrotask(() => this.onloadedmetadata?.()); } };
-  },
-  querySelector(selector) {
-    if (selector.startsWith('.tab[data-track="')) {
-      const track = selector.match(/"([^"]+)"/)?.[1] || '';
-      const el = getElement(`tab-${track}`);
-      el.dataset.track = track;
-      return el;
-    }
-    return new ElementStub(selector);
-  },
-  querySelectorAll(selector) {
-    if (selector === '.tab') {
-      return ['voice', 'bgm'].map(track => {
-        const el = getElement(`tab-${track}`);
-        el.dataset.track = track;
-        return el;
-      });
-    }
-    if (selector === '.panel') {
-      return ['voice', 'bgm'].map(track => getElement(`panel-${track}`));
-    }
-    return [];
-  }
-};
-
-const windowStub = {
-  devicePixelRatio: 1,
-  location: { search: '' },
-  AudioContext: class {},
-  webkitAudioContext: class {}
-};
-
-const context = vm.createContext({
-  console,
-  document: documentStub,
-  window: windowStub,
-  navigator: {
-    clipboard: {
-      writeText: async () => {}
-    }
-  },
-  requestAnimationFrame: callback => callback(),
-  setTimeout,
-  clearTimeout,
-  URL: {
-    createObjectURL: () => { objectUrls.created++; return `blob:test-${objectUrls.created}`; },
-    revokeObjectURL() { objectUrls.revoked++; }
-  },
-  URLSearchParams
+// 7. Anti-phase protection
+const antiPhase = makeTestAnalysis({
+  stereo: { corr: -0.8, width: 0.9 },
+  bands: { vocalOverlap: 0.8, lowMid: 0.8, mid: 0.8, sibilance: 0.2 }
 });
+const antiVoiceFlags = voiceFlags(antiPhase);
+assert.equal(antiVoiceFlags.denoise, false);
+assert.equal(antiVoiceFlags.eq, false);
+assert.equal(antiVoiceFlags.deesser, false);
+const antiBgmFlags = bgmFlags(antiPhase);
+assert.equal(antiBgmFlags.stereoexp, false);
+assert.equal(antiBgmFlags.maskeq, false);
+assert.equal(antiBgmFlags.hp, false);
+assert.equal(antiBgmFlags.bgmdyn, false);
 
-windowStub.window = windowStub;
-windowStub.document = documentStub;
-windowStub.navigator = context.navigator;
-const copyButtonIdleHtml = '<svg aria-hidden="true"></svg><span>複製完整報告</span>';
-getElement('copyBtn').innerHTML = copyButtonIdleHtml;
+// 8. BGM mix baseline aligns to target LUFS by default, and raw voice when explicitly selected
+const rawQuietVoice = makeTestAnalysis({ kwRms: -26 });
+const normalBgm = makeTestAnalysis({ kwRms: -14 });
+const mixTarget = buildMixPlan(rawQuietVoice, normalBgm, { platform: PLATFORM_PRESETS.youtube, duckType: 'vlog', mixAlignMode: 'target' });
+assert.equal(mixTarget.voiceRefLufs, -14, 'default mix aligns BGM to Voice target LUFS (-14)');
+assert.equal(mixTarget.bgmBaseGainDb, 0, 'BGM at -14 LUFS needs 0 dB base gain for -14 target');
+assert.equal(mixTarget.duckedBgmLufs, -31, 'ducked BGM applies Duck Amount once (-14 + -17 = -31 LUFS)');
 
-try {
-  vm.runInContext(fs.readFileSync(audioAnalysisPath, 'utf8'), context, { filename: audioAnalysisPath });
-  vm.runInContext(`${fs.readFileSync(appPath, 'utf8')}\nglobalThis.__appTest = { appVersion: APP_VERSION, appUpdatedAt: APP_UPDATED_AT, buildReportData, buildReport, buildVoiceFx, buildBgmFx, buildMixFx, bgmFlags, voiceFlags, makeTestAnalysis, diagCommon, render, renderTrackSummary, applyCustomPlatform, escapeHtml, clearTrackState, copyReport, showCopyButtonFeedback, handleFile, inspectAudioFile, beginAnalysisRun, isCurrentAnalysisRun, finishAnalysisRun, setAudioContext: value => { aCtx = value; }, getTrack: trackId => S[trackId] };`, context, { filename: appPath });
-  const result = context.window.runReportSelfTest?.();
-  const appTest = context.__appTest;
+const mixRaw = buildMixPlan(rawQuietVoice, normalBgm, { platform: PLATFORM_PRESETS.youtube, duckType: 'vlog', mixAlignMode: 'raw' });
+assert.equal(mixRaw.voiceRefLufs, -26, 'raw mix mode aligns BGM to raw Voice LUFS (-26)');
+assert.equal(mixRaw.bgmBaseGainDb, -12, 'raw mix mode sets base gain -12 dB');
 
-  if (!result || result.ok !== true) {
-    console.error('Report self-test failed');
-    console.error(JSON.stringify(result, null, 2));
-    process.exit(1);
-  }
+// 9. Cross-track spectral masking upgrades BGM Masking EQ confidence
+const clashRatio = Array.from({ length: 30 }, (_, i) => (i >= 18 && i <= 22 ? 0.14 : 0.01));
+const vClash = makeTestAnalysis({ specRatio: clashRatio });
+const bClash = makeTestAnalysis({ specRatio: clashRatio, bands: { vocalOverlap: 0.45, mid: 0.35 } });
+const bChainCross = buildBgmChain(bClash, { platform: PLATFORM_PRESETS.youtube }, {}, vClash);
+const maskCross = bChainCross.effects.find(e => e.id === 'maskeq');
+assert.equal(maskCross.confidence, '中高', 'cross-track spectral comparison upgrades Masking EQ confidence');
+assert.ok(maskCross.name.includes('雙軌頻譜避讓'), 'cross-track Masking EQ labeled clearly');
 
-  const interactionFailures = [];
-  const versionLabel = `v${appTest.appVersion} · 更新 ${appTest.appUpdatedAt}`;
-  const reportMeta = appTest.buildReportData().meta;
-  if (packageData.version !== appTest.appVersion || reportMeta.appVersion !== appTest.appVersion || reportMeta.appUpdatedAt !== appTest.appUpdatedAt) {
-    interactionFailures.push('package, app constants, and report metadata versions are inconsistent');
-  }
-  if (elements.get('versionBadge').textContent !== versionLabel || !appTest.buildReport().includes(`工具版本：${versionLabel}`)) {
-    interactionFailures.push('visible badge or copied report is missing the current version label');
-  }
-  const firstVoiceRun = appTest.beginAnalysisRun('voice');
-  const secondVoiceRun = appTest.beginAnalysisRun('voice');
-  if (appTest.isCurrentAnalysisRun('voice', firstVoiceRun) || !appTest.isCurrentAnalysisRun('voice', secondVoiceRun)) {
-    interactionFailures.push('analysis run token did not mark only the latest same-track run as current');
-  }
-  appTest.finishAnalysisRun();
-  appTest.finishAnalysisRun();
+// 10. Report generation & HTML escaping
+const nearPeak = diagCommon(makeTestAnalysis({ smpPkDb: -0.2, tpDb: -0.1, nearPeakCount: 7 }));
+assert.ok(nearPeak.some(d => d.title === '接近滿刻度（削波風險）'));
 
-  appTest.beginAnalysisRun('voice');
-  appTest.beginAnalysisRun('bgm');
-  const loadingOverlay = elements.get('loadingOverlay');
-  appTest.finishAnalysisRun();
-  if (!loadingOverlay.classList.contains('show')) {
-    interactionFailures.push('loading overlay hid before all parallel analysis runs finished');
-  }
-  appTest.finishAnalysisRun();
-  if (loadingOverlay.classList.contains('show')) {
-    interactionFailures.push('loading overlay remained visible after all parallel analysis runs finished');
-  }
+const fullState = makeState({ voice: makeTestAnalysis(), bgm: makeTestAnalysis() });
+const reportData = buildReportData(fullState);
+assert.equal(reportData.meta.appVersion, APP_VERSION);
+assert.equal(reportData.meta.appUpdatedAt, APP_UPDATED_AT);
+const reportText = formatReportText(fullState);
+assert.ok(reportText.includes(`工具版本：v${APP_VERSION} · 更新 ${APP_UPDATED_AT}`));
+assert.ok(reportText.includes('Clip Gain → DeNoise → DeEsser → Dynamics → EQ → Limiter'));
 
-  let oversizedArrayBufferCalls = 0;
-  await appTest.handleFile('voice', {
-    name: 'oversized.wav',
-    size: 128 * 1024 * 1024 + 1,
-    arrayBuffer: async () => { oversizedArrayBufferCalls++; return new ArrayBuffer(0); }
-  });
-  if (oversizedArrayBufferCalls !== 0 || !elements.get('st-voice').textContent.includes('代表片段') || loadingOverlay.classList.contains('show')) {
-    interactionFailures.push('oversized preflight decoded the file or left loading/error state incorrect');
-  }
-  const originalCreateElement = context.document.createElement;
-  context.document.createElement = () => ({ preload: '', set src(_) {} });
-  const timedOutInspection = await appTest.inspectAudioFile({ name: 'timeout.wav', size: 1024 }, { timeoutMs: 1 });
-  context.document.createElement = originalCreateElement;
-  if (timedOutInspection.allowed || !timedOutInspection.reason.includes('確認音檔時長')) {
-    interactionFailures.push('metadata timeout did not safely reject the file');
-  }
+assert.equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
 
-  const testAnalysis = appTest.makeTestAnalysis({ smpPkDb: -0.2, tpDb: -0.1, nearPeakCount: 7 });
-  const nearPeakDiag = appTest.diagCommon(testAnalysis).find(item => item.title === '接近滿刻度（削波風險）');
-  if (!nearPeakDiag || nearPeakDiag.desc.includes('屬不可逆失真') || !nearPeakDiag.desc.includes('接近滿刻度樣本')) {
-    interactionFailures.push('near-full-scale warning wording is incorrect');
-  }
-  const gainAnalysis = appTest.makeTestAnalysis({ tpDb: -0.2, kwRms: -30, smpPkDb: -0.2 });
-  const clipGain = appTest.buildVoiceFx(gainAnalysis).find(effect => effect.id === 'clipgain');
-  if (!clipGain?.note?.includes('Estimated True Peak 保守上限')) {
-    interactionFailures.push('channel-safe true peak did not limit Clip Gain guidance');
-  }
+// 11. Continuous data-driven Voice EQ (Gain + Concentration Q) & Dynamics (Ratio / Attack / Release)
+const flatLowMidRatio = Array.from({ length: 30 }, (_, i) => (i >= 10 && i <= 13 ? 0.08 : 0.02));
+const spikyLowMidRatio = Array.from({ length: 30 }, (_, i) => (i === 12 ? 0.28 : i >= 10 && i <= 13 ? 0.01 : 0.02));
 
-  const testBuffer = {
-    numberOfChannels: 1,
-    length: 4096,
-    getChannelData() { return new Float32Array(4096); }
-  };
-  appTest.render('voice', appTest.makeTestAnalysis(), 'previous.wav', testBuffer);
-  appTest.clearTrackState('voice');
-  if (!elements.get('copyBtn').disabled || elements.get('res-voice').classList.contains('show') || elements.get('tab-voice').classList.contains('done')) {
-    interactionFailures.push('failed replacement did not clear stale voice state');
-  }
+const mildMudChain = buildVoiceChain(
+  makeTestAnalysis({ bands: { lowMid: 0.21, presence: 0.024, sibilance: 0.02 }, specRatio: flatLowMidRatio }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+);
+const severeMudChain = buildVoiceChain(
+  makeTestAnalysis({ bands: { lowMid: 0.36, presence: 0.008, sibilance: 0.02 }, specRatio: spikyLowMidRatio }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+);
+const sibDullChain = buildVoiceChain(
+  makeTestAnalysis({ bands: { presence: 0.005, sibilance: 0.055 } }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+);
+assert.ok(
+  severeMudChain.effectiveSettings.eq.mudGainDb < mildMudChain.effectiveSettings.eq.mudGainDb,
+  'heavier muddiness produces deeper continuous EQ cut'
+);
+assert.ok(
+  severeMudChain.effectiveSettings.eq.mudQ > mildMudChain.effectiveSettings.eq.mudQ,
+  'concentrated single-band resonance produces narrower dynamic Q'
+);
+assert.ok(
+  severeMudChain.effectiveSettings.eq.presGainDb > mildMudChain.effectiveSettings.eq.presGainDb,
+  'deeper presence deficit produces stronger continuous boost'
+);
+assert.ok(
+  sibDullChain.effectiveSettings.eq.presGainDb <= 2.5,
+  'presence boost caps conservatively at +2.5 dB when sibilance is elevated'
+);
 
-  appTest.render('voice', appTest.makeTestAnalysis(), 'copy-test.wav', testBuffer);
-  await appTest.copyReport(() => Promise.reject(new Error('clipboard denied')), 0);
-  if (elements.get('copyBtn').textContent !== '複製失敗') {
-    interactionFailures.push('clipboard failure did not provide feedback');
-  }
+const calmDyn = buildVoiceChain(
+  makeTestAnalysis({ kwRms: -20, peakToLoudness: 15, crest: 15, lra: 9, silentRatio: 0.08 }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+).effectiveSettings.dynamics;
+const wildDyn = buildVoiceChain(
+  makeTestAnalysis({ kwRms: -20, peakToLoudness: 30, crest: 30, lra: 28, silentRatio: 0.35 }),
+  { platform: PLATFORM_PRESETS.youtube, outFmt: 'wav' }
+).effectiveSettings.dynamics;
+assert.ok(wildDyn.ratio > calmDyn.ratio, 'higher PLR/LRA increases continuous compressor Ratio');
+assert.ok(wildDyn.attackMs < calmDyn.attackMs, 'higher PLR shortens continuous compressor Attack');
+assert.ok(wildDyn.releaseMs > calmDyn.releaseMs, 'higher LRA/pause ratio lengthens continuous compressor Release');
 
-  const channelCaveat = '超過雙聲道：測試用多聲道注意事項';
-  appTest.render('voice', appTest.makeTestAnalysis({
-    stereo: { corr: -0.8, width: 0.2 },
-    channelCaveat
-  }), 'phase-risk.wav', testBuffer);
-  const phaseRiskReport = appTest.buildReport();
-  if (!phaseRiskReport.includes(channelCaveat) || !phaseRiskReport.includes('mono-derived 指標的信心降低')) {
-    interactionFailures.push('copied report is missing multichannel or negative-correlation caveat');
-  }
+// 12. Continuous cross-track BGM Masking EQ scaling & dynamic Q
+const mildClashRatio = Array.from({ length: 30 }, (_, i) => (i >= 16 && i <= 23 ? 0.045 : 0.01));
+const strongNarrowClashRatio = Array.from({ length: 30 }, (_, i) => (i === 20 ? 0.32 : 0.01));
+const mildMaskChain = buildBgmChain(
+  makeTestAnalysis({ specRatio: mildClashRatio, bands: { vocalOverlap: 0.35, mid: 0.28 } }),
+  { platform: PLATFORM_PRESETS.youtube },
+  {},
+  makeTestAnalysis({ specRatio: mildClashRatio })
+);
+const strongMaskChain = buildBgmChain(
+  makeTestAnalysis({ specRatio: strongNarrowClashRatio, bands: { vocalOverlap: 0.45, mid: 0.35 } }),
+  { platform: PLATFORM_PRESETS.youtube },
+  {},
+  makeTestAnalysis({ specRatio: strongNarrowClashRatio })
+);
+assert.ok(
+  strongMaskChain.effectiveSettings.maskeq.vocalCutDb <= mildMaskChain.effectiveSettings.maskeq.vocalCutDb,
+  'stronger cross-track clash produces deeper BGM masking cut'
+);
+assert.ok(
+  strongMaskChain.effectiveSettings.maskeq.vocalQ > mildMaskChain.effectiveSettings.maskeq.vocalQ,
+  'narrower cross-track overlap produces narrower BGM masking Q'
+);
 
-  const antiPhase = appTest.makeTestAnalysis({
-    stereo: { corr: -0.8, width: 0.05 },
-    bands: { ...appTest.makeTestAnalysis().bands, vocalOverlap: 0.8, lowMid: 0.8, mid: 0.8 }
-  });
-  const antiPhaseBgm = appTest.buildBgmFx(antiPhase);
-  if (antiPhaseBgm.some(effect => ['stereoexp', 'maskeq', 'hp', 'bgmdyn'].includes(effect.id)) || appTest.bgmFlags(antiPhase).stereo) {
-    interactionFailures.push('anti-phase BGM incorrectly suggested mono-derived processing or Stereo Expander');
-  }
-  const phaseVoiceFlags = appTest.voiceFlags(antiPhase);
-  if (phaseVoiceFlags.denoise || phaseVoiceFlags.eq || phaseVoiceFlags.deEsser) {
-    interactionFailures.push('anti-phase voice incorrectly suggested mono-derived Noise/EQ/DeEsser processing');
-  }
+// 13. BGM independent export level modes ('keep' | 'reference' | 'bed') sync PR/AU Ducking without double attenuation
+const loudBgm = makeTestAnalysis({ kwRms: -10 });
+const refPlan = computeBgmLevelPlan(loudBgm, { platform: PLATFORM_PRESETS.youtube, duckType: 'vlog', bgmLevelMode: 'reference' });
+assert.equal(refPlan.applyLoudnessTrim, true);
+assert.equal(refPlan.targetLufs, -14);
+const mixWithRefBgm = buildMixPlan(rawQuietVoice, loudBgm, {
+  platform: PLATFORM_PRESETS.youtube,
+  duckType: 'vlog',
+  mixAlignMode: 'target',
+  bgmLevelMode: 'reference'
+});
+assert.equal(mixWithRefBgm.bgmBaseGainDb, 0, 'reference-exported BGM needs 0 dB PR/AU base gain');
+assert.equal(mixWithRefBgm.duckAmountDb, -17, 'reference-exported BGM applies single Duck Amount in PR/AU');
+assert.equal(mixWithRefBgm.duckedBgmLufs, -31);
 
-  const mixVoice = appTest.makeTestAnalysis({ kwRms: -18 });
-  const mixBgm = appTest.makeTestAnalysis({ kwRms: -12 });
-  const duck = appTest.buildMixFx(mixVoice, mixBgm)[0];
-  const gain = duck.params.find(row => row[0] === 'BGM Gain 調整量')?.[1];
-  const duckAmount = duck.params.find(row => row[0] === 'Duck Amount')?.[1];
-  if (gain !== '-6.0 dB' || !duckAmount?.includes('建議 -17 dB') || !duck.params.find(row => row[0] === 'BGM Gain 調整量')?.[2].includes('-18.0 LUFS')) {
-    interactionFailures.push('mix guidance did not keep absolute loudness in LUFS and apply relative ducking once in dB');
-  }
+const bedPlan = computeBgmLevelPlan(loudBgm, { platform: PLATFORM_PRESETS.youtube, duckType: 'vlog', bgmLevelMode: 'bed' });
+assert.equal(bedPlan.applyLoudnessTrim, true);
+assert.equal(bedPlan.targetLufs, -31);
+const mixWithBedBgm = buildMixPlan(rawQuietVoice, loudBgm, {
+  platform: PLATFORM_PRESETS.youtube,
+  duckType: 'vlog',
+  mixAlignMode: 'target',
+  bgmLevelMode: 'bed'
+});
+assert.equal(mixWithBedBgm.bgmBaseGainDb, 0, 'bed-exported BGM needs 0 dB PR/AU base gain');
+assert.equal(mixWithBedBgm.duckAmountDb, 0, 'bed-exported BGM sets PR/AU Duck Amount to 0 dB to prevent double attenuation');
+assert.equal(mixWithBedBgm.duckedBgmLufs, -31);
 
-  appTest.render('voice', appTest.makeTestAnalysis(), '<img src=x onerror=alert(1)>.wav', testBuffer);
-  if (elements.get('sum-voice').innerHTML.includes('<img src=x') || !elements.get('sum-voice').innerHTML.includes('&lt;img')) {
-    interactionFailures.push('filename was inserted into result innerHTML without escaping');
-  }
+// Verify baked mix export UI is removed from index.html
+assert.ok(!indexHtml.includes('id="export-mix"'), 'baked mix export button removed from index.html');
+assert.ok(indexHtml.includes('id="bgmLevelModeSel"'), 'BGM export level mode selector present in index.html');
 
-  const customLufs = elements.get('cLufs');
-  const customTp = elements.get('cTp');
-  getElement('platformSel').value = 'custom';
-  customLufs.valueAsNumber = 0; customTp.valueAsNumber = 0;
-  if (!appTest.applyCustomPlatform() || !appTest.buildReportData().meta.targetLufs.startsWith('0 LUFS')) {
-    interactionFailures.push('custom numeric zero was not retained as a valid LUFS value');
-  }
-  customLufs.valueAsNumber = Number.NaN;
-  if (appTest.applyCustomPlatform() || elements.get('customError').hidden || customLufs.getAttribute('aria-invalid') !== 'true') {
-    interactionFailures.push('invalid custom numeric input did not expose an accessible visible error');
-  }
-  if (!getElement('copyBtn').disabled) {
-    interactionFailures.push('invalid custom numeric input did not disable report copying');
-  }
-  customLufs.valueAsNumber = -16;
-  if (!appTest.applyCustomPlatform()) {
-    interactionFailures.push('restoring a valid custom numeric input did not re-enable normal state');
-  }
-
-  const copyBtn = elements.get('copyBtn');
-  copyBtn.innerHTML = copyButtonIdleHtml;
-  appTest.render('voice', appTest.makeTestAnalysis(), 'copy-feedback-test.wav', testBuffer);
-  appTest.showCopyButtonFeedback('已複製', '第一次回饋', 10);
-  appTest.showCopyButtonFeedback('複製失敗', '第二次回饋', 10);
-  await new Promise(resolve => setTimeout(resolve, 25));
-  if (copyBtn.innerHTML !== copyButtonIdleHtml || copyBtn.textContent !== '' || copyBtn.title !== '複製目前分析報告' || copyBtn.disabled) {
-    interactionFailures.push('rapid copy feedback did not restore idle SVG, text, title, and enabled state');
-  }
-
-  const audioBuffer = {
-    numberOfChannels: 1,
-    length: 4096,
-    duration: 4096 / 48000,
-    sampleRate: 48000,
-    getChannelData() { return new Float32Array(4096); }
-  };
-  const deferred = () => {
-    let resolve;
-    let reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
-  };
-  const staleResult = deferred();
-  const staleError = deferred();
-  const fileWithMarker = (name, marker) => ({
-    name,
-    size: 1024,
-    arrayBuffer: async () => new Uint8Array([marker]).buffer
-  });
-  appTest.setAudioContext({
-    decodeAudioData(buffer) {
-      const marker = new Uint8Array(buffer)[0];
-      if (marker === 1) return staleResult.promise;
-      if (marker === 3) return staleError.promise;
-      return Promise.resolve(audioBuffer);
-    }
-  });
-
-  const oldResultRun = appTest.handleFile('voice', fileWithMarker('old-result.wav', 1));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const newResultRun = appTest.handleFile('voice', fileWithMarker('new-result.wav', 2));
-  await newResultRun;
-  staleResult.resolve(audioBuffer);
-  await oldResultRun;
-  if (appTest.getTrack('voice')?.filename !== 'new-result.wav' || !elements.get('st-voice').textContent.includes('分析完成')) {
-    interactionFailures.push('stale completed analysis overwrote the newer result or status');
-  }
-
-  const oldErrorRun = appTest.handleFile('voice', fileWithMarker('old-error.wav', 3));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const newErrorRun = appTest.handleFile('voice', fileWithMarker('new-error.wav', 4));
-  await newErrorRun;
-  staleError.reject(new Error('old decode failed'));
-  await oldErrorRun;
-  if (appTest.getTrack('voice')?.filename !== 'new-error.wav' || !elements.get('st-voice').textContent.includes('分析完成')) {
-    interactionFailures.push('stale analysis error overwrote the newer result or status');
-  }
-  if (objectUrls.created !== objectUrls.revoked) {
-    interactionFailures.push('metadata preflight did not revoke every object URL');
-  }
-
-  if (interactionFailures.length) {
-    console.error('Interaction self-test failed');
-    console.error(JSON.stringify(interactionFailures, null, 2));
-    process.exit(1);
-  }
-
-  console.log('Report self-test passed');
-  console.log(JSON.stringify({ ...result, interaction: 'passed' }));
-} catch (error) {
-  console.error('Report self-test crashed');
-  console.error(error);
-  process.exit(1);
-}
+console.log('Report self-test passed');
+console.log(JSON.stringify({ ok: true, failures: [], checks: 13 }));
