@@ -5,19 +5,20 @@
 <!-- PROJECT_PROGRESS:START -->
 ## 開發進度
 
-- **目前狀態：** 🟡 v0.5.0 PR Audio Track Mixer 純診斷與參數顧問（待 push / 遠端 CI 與 PR 實測）
+- **目前狀態：** 🟡 v0.5.1 對齊 Premiere Pro v26 參數名稱與硬性上下限（待 PR 審查、遠端 CI 與 PR v26 實測）
 - **Current milestone：** 尚未定義帶固定分母的後續 milestone，因此不顯示主觀百分比
 - **目前驗證 Gate：** GitHub Actions CI `Verify` 與真實影片素材於 PR 實套耳聽檢查
-- **自動驗證：** 本地 `build`、`lint`、`test:dsp`、`test:report` 與 Python Playwright 等價跨瀏覽器 smoke／Chromium E2E 已通過（2026-12-17）
-- **Next action：** 審核變更並推播至 `origin/main` 執行遠端 CI，並以真實音檔於 PR 實測
-- **Exit condition：** 遠端 CI 全部通過，且真實素材於 PR Audio Track Mixer 實套後的聽感評估已記錄
+- **自動驗證：** 本地 `build`、`lint`、`test:dsp`、`test:report`（含 PR v26 極端邊界壓力測試共 11 項）與 Python Playwright 等價跨瀏覽器 smoke／Chromium E2E 已通過（2026-12-17）
+- **Next action：** 推送 `feat/v0.5.1-pr-v26-limits` 建立 PR，執行遠端 CI 並以真實音檔於 PR v26 實測
+- **Exit condition：** 遠端 CI 全部通過，且真實素材於 PR v26 Audio Track Mixer 實套後的聽感評估已記錄
 - **Last verified：** 2026-12-17
 
 ```text
 ✅ v0.3.2 static / Pages baseline
 ✅ v0.4.0 ES Modules & Web Worker architecture
 ✅ v0.5.0 PR Audio Track Mixer pure diagnostic advisor
-🟡 Push -> GitHub Actions Verify & real PR listening check  ← CURRENT
+✅ v0.5.1 PR v26 parameter names & hard limits alignment
+🟡 PR -> GitHub Actions Verify & real PR v26 listening check  ← CURRENT
 ```
 
 Detailed tree and evidence: [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md)

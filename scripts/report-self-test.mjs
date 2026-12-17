@@ -7,7 +7,9 @@ import {
   APP_VERSION,
   BGM_CHAIN_ORDER,
   DEFAULT_PLATFORM_KEY,
+  DENOISE_FOCUS_BUTTONS,
   PLATFORM_PRESETS,
+  PR_V26_LIMITS,
   VOICE_CHAIN_ORDER
 } from '../src/config.js';
 import {
@@ -32,6 +34,7 @@ const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
 assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
 assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
+assert.equal(APP_VERSION, '0.5.1', 'APP_VERSION is 0.5.1');
 assert.equal(DEFAULT_PLATFORM_KEY, 'company_loud', 'default preset is company_loud');
 assert.equal(PLATFORM_PRESETS.company_loud.targetLufs, -14);
 assert.equal(PLATFORM_PRESETS.company_loud.targetTp, -3.0);
@@ -51,7 +54,7 @@ removedIds.forEach(token => {
   'company_loud', 'company_natural', 'customDetails', 'essentialSoundDetails',
   'bgmStepGuard', 'wf-markers-voice', 'wf-markers-bgm', 'play-voice', 'loop-voice'
 ].forEach(token => {
-  assert.ok(indexHtml.includes(token), `v0.5.0 token "${token}" present in index.html`);
+  assert.ok(indexHtml.includes(token), `v0.5.1 token "${token}" present in index.html`);
 });
 assert.ok(!/<details[^>]*id="customDetails"[^>]*\bopen\b/.test(indexHtml), 'customDetails collapsed by default');
 assert.ok(!/<details[^>]*id="essentialSoundDetails"[^>]*\bopen\b/.test(indexHtml), 'essentialSoundDetails collapsed by default');
@@ -71,7 +74,7 @@ function makeState({ voice = null, bgm = null, settings = {} } = {}) {
   };
 }
 
-// 3. Canonical PR Audio Track Mixer order & 1:1 parameter mapping
+// 3. Canonical PR Audio Track Mixer order & 1:1 PR v26 parameter mapping
 const noisySibilantVoice = makeTestAnalysis({
   kwRms: -22,
   tpDb: -12,
@@ -99,7 +102,8 @@ const limFx = voiceChain.effects.find(e => e.id === 'limiter');
 
 assert.ok(agFx.params.some(p => p.name === 'Adjust Gain by'), 'Audio Gain lists Adjust Gain by');
 assert.equal(dnFx.params.find(p => p.name === 'Output Noise Only')?.value, 'False', 'DeNoise explicitly sets Output Noise Only False');
-assert.ok(dnFx.params.some(p => p.name === 'Processing Focus') && dnFx.params.some(p => p.name === 'Amount'));
+assert.ok(dnFx.params.find(p => p.name === 'Processing Focus')?.value.includes('第 '), 'DeNoise labels PR v26 focus button index');
+assert.equal(deFx.params.find(p => p.name === 'Mode')?.value, 'Multiband', 'DeEsser defaults to Multiband in PR v26');
 assert.ok(['Mode', 'Threshold', 'Center Frequency', 'Bandwidth'].every(k => deFx.params.some(p => p.name === k)), 'DeEsser lists all PR fields');
 
 // Dynamics parameter order must match PR Dynamics UI
@@ -109,7 +113,11 @@ assert.deepEqual(dynNames.slice(0, expectedDynPrefix.length), expectedDynPrefix,
 assert.ok(dyFx.params[0].value.includes('勾選'), 'Dynamics explicitly indicates Compressor checkbox');
 
 assert.ok(eqFx.params.some(p => p.name.startsWith('HP')) && eqFx.params.some(p => p.name.startsWith('Band')), 'Parametric EQ lists HP and Bands');
+assert.ok(eqFx.params.some(p => p.name === 'Gain（左側總增益）'), 'Parametric EQ labels Gain（左側總增益）');
+assert.ok(!eqFx.params.some(p => p.name === 'Master Gain'), 'Master Gain renamed to Gain（左側總增益）');
 assert.equal(limFx.params.find(p => p.name === 'Maximum Amplitude')?.value, '-3.0 dB', 'Hard Limiter Maximum Amplitude locks to -3.0 dB');
+assert.equal(limFx.params.find(p => p.name === 'Look-Ahead Time')?.value, '7 ms', 'Hard Limiter Look-Ahead Time defaults to 7 ms');
+assert.equal(limFx.params.find(p => p.name === 'Release Time')?.value, '100 ms', 'Hard Limiter Release Time defaults to 100 ms');
 
 // 4. DeEsser threshold shifts with Audio Gain
 const quietSibilant = makeTestAnalysis({ kwRms: -24, tpDb: -14, bands: { sibilance: 0.14 } });
@@ -229,5 +237,193 @@ const nearPeak = diagCommon(makeTestAnalysis({ smpPkDb: -0.2, tpDb: -0.1, nearPe
 assert.ok(nearPeak.some(d => d.title === '接近滿刻度（削波風險）'));
 assert.equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
 
+// 11. PR v26 Extreme Boundary Stress Suite
+function inRange(val, min, max, label) {
+  assert.ok(Number.isFinite(val) && val >= min && val <= max, `${label}: ${val} must be in [${min}, ${max}]`);
+}
+
+function parseFirstNum(str, label) {
+  const m = String(str).match(/[+-]?\d+(?:\.\d+)?/);
+  assert.ok(m, `${label}: numeric value expected in "${str}"`);
+  return Number(m[0]);
+}
+
+function assertVoiceWithinPrV26Limits(chain, label) {
+  const s = chain.effectiveSettings;
+  inRange(s.clipGainDb, PR_V26_LIMITS.audioGain.minDb, PR_V26_LIMITS.audioGain.maxDb, `${label}.clipGainDb`);
+
+  inRange(s.denoise.amountPct, PR_V26_LIMITS.denoise.amountMinPct, PR_V26_LIMITS.denoise.amountMaxPct, `${label}.denoise.amount`);
+  inRange(s.denoise.gainDb, PR_V26_LIMITS.denoise.gainMinDb, PR_V26_LIMITS.denoise.gainMaxDb, `${label}.denoise.gain`);
+
+  assert.equal(s.deesser.mode, 'Multiband', `${label}.deesser.mode must be Multiband`);
+  inRange(s.deesser.thresholdDb, PR_V26_LIMITS.deesser.thresholdMinDb, PR_V26_LIMITS.deesser.thresholdMaxDb, `${label}.deesser.threshold`);
+  inRange(s.deesser.freqHz, PR_V26_LIMITS.deesser.freqMinHz, PR_V26_LIMITS.deesser.freqMaxHz, `${label}.deesser.freq`);
+  inRange(s.deesser.bandwidthHz, PR_V26_LIMITS.deesser.bandwidthMinHz, PR_V26_LIMITS.deesser.bandwidthMaxHz, `${label}.deesser.bandwidth`);
+
+  inRange(s.dynamics.thresholdDb, PR_V26_LIMITS.dynamics.thresholdMinDb, PR_V26_LIMITS.dynamics.thresholdMaxDb, `${label}.dyn.threshold`);
+  inRange(s.dynamics.ratio, PR_V26_LIMITS.dynamics.ratioMin, PR_V26_LIMITS.dynamics.ratioMax, `${label}.dyn.ratio`);
+  inRange(s.dynamics.attackMs, 3, PR_V26_LIMITS.dynamics.attackMaxMs, `${label}.dyn.attack`);
+  inRange(s.dynamics.releaseMs, PR_V26_LIMITS.dynamics.releaseMinMs, PR_V26_LIMITS.dynamics.releaseMaxMs, `${label}.dyn.release`);
+  inRange(s.dynamics.makeUpDb, PR_V26_LIMITS.dynamics.makeUpMinDb, PR_V26_LIMITS.dynamics.makeUpMaxDb, `${label}.dyn.makeUp`);
+
+  if (s.eq.hpFreqHz > 0) {
+    inRange(s.eq.hpFreqHz, PR_V26_LIMITS.parametricEq.freqMinHz, PR_V26_LIMITS.parametricEq.freqMaxHz, `${label}.eq.hpFreq`);
+  }
+  assert.ok(PR_V26_LIMITS.parametricEq.hpSlopes.includes(s.eq.hpSlopeDb), `${label}.eq.hpSlope valid`);
+  inRange(s.eq.mudFreqHz, PR_V26_LIMITS.parametricEq.freqMinHz, PR_V26_LIMITS.parametricEq.freqMaxHz, `${label}.eq.mudFreq`);
+  inRange(s.eq.mudGainDb, PR_V26_LIMITS.parametricEq.gainMinDb, PR_V26_LIMITS.parametricEq.gainMaxDb, `${label}.eq.mudGain`);
+  inRange(s.eq.mudQ, PR_V26_LIMITS.parametricEq.qMin, PR_V26_LIMITS.parametricEq.qMax, `${label}.eq.mudQ`);
+  inRange(s.eq.presFreqHz, PR_V26_LIMITS.parametricEq.freqMinHz, PR_V26_LIMITS.parametricEq.freqMaxHz, `${label}.eq.presFreq`);
+  inRange(s.eq.presGainDb, PR_V26_LIMITS.parametricEq.gainMinDb, PR_V26_LIMITS.parametricEq.gainMaxDb, `${label}.eq.presGain`);
+  inRange(s.eq.presQ, PR_V26_LIMITS.parametricEq.qMin, PR_V26_LIMITS.parametricEq.qMax, `${label}.eq.presQ`);
+  inRange(s.eq.airFreqHz, PR_V26_LIMITS.parametricEq.freqMinHz, PR_V26_LIMITS.parametricEq.freqMaxHz, `${label}.eq.airFreq`);
+  inRange(s.eq.airGainDb, PR_V26_LIMITS.parametricEq.gainMinDb, PR_V26_LIMITS.parametricEq.gainMaxDb, `${label}.eq.airGain`);
+  inRange(s.eq.masterGainDb, PR_V26_LIMITS.parametricEq.masterGainMinDb, PR_V26_LIMITS.parametricEq.masterGainMaxDb, `${label}.eq.masterGain`);
+
+  inRange(s.limiter.ceilingDbtp, PR_V26_LIMITS.hardLimiter.maxAmpMinDb, PR_V26_LIMITS.hardLimiter.maxAmpMaxDb, `${label}.lim.maxAmp`);
+  inRange(s.limiter.inputBoostDb, PR_V26_LIMITS.hardLimiter.inputBoostMinDb, PR_V26_LIMITS.hardLimiter.inputBoostMaxDb, `${label}.lim.inputBoost`);
+  inRange(s.limiter.lookAheadMs, PR_V26_LIMITS.hardLimiter.lookAheadMinMs, PR_V26_LIMITS.hardLimiter.lookAheadMaxMs, `${label}.lim.lookAhead`);
+  inRange(s.limiter.releaseMs, PR_V26_LIMITS.hardLimiter.releaseMinMs, PR_V26_LIMITS.hardLimiter.releaseMaxMs, `${label}.lim.release`);
+
+  // Also verify formatted table rows never emit invalid field names or out-of-bound strings
+  const fxById = Object.fromEntries(chain.effects.map(e => [e.id, e]));
+  if (fxById.eq.enabled) {
+    assert.ok(fxById.eq.params.some(p => p.name === 'Gain（左側總增益）'), `${label}: EQ must use Gain（左側總增益）`);
+    assert.ok(!fxById.eq.params.some(p => p.name === 'Master Gain'), `${label}: EQ must not use Master Gain`);
+    const hBand = fxById.eq.params.find(p => p.name === 'H（High Shelf）');
+    if (hBand) {
+      assert.ok(!/\bQ\b|Width/i.test(hBand.value), `${label}: H band must not list Q or Width`);
+    }
+  }
+  if (fxById.dynamics.enabled) {
+    const mkRow = fxById.dynamics.params.find(p => p.name === 'MakeUp');
+    assert.ok(parseFirstNum(mkRow.value, `${label}.MakeUp`) >= 0, `${label}: Dynamics MakeUp must never be negative`);
+  }
+  const lookRow = fxById.limiter.params.find(p => p.name === 'Look-Ahead Time');
+  assert.ok(lookRow, `${label}: Hard Limiter must list Look-Ahead Time`);
+  inRange(parseFirstNum(lookRow.value, `${label}.LookAhead`), PR_V26_LIMITS.hardLimiter.lookAheadMinMs, PR_V26_LIMITS.hardLimiter.lookAheadMaxMs, `${label}.LookAheadStr`);
+}
+
+function assertBgmWithinPrV26Limits(chain, label) {
+  const s = chain.effectiveSettings;
+  assert.ok(s.fader.dialogueFaderDb <= PR_V26_LIMITS.trackFader.maxDb, `${label}.dialogueFaderDb <= 15`);
+  assert.ok(s.fader.noSpeechFaderDb <= PR_V26_LIMITS.trackFader.maxDb, `${label}.noSpeechFaderDb <= 15`);
+  inRange(s.bgmdyn.thresholdDb, PR_V26_LIMITS.dynamics.thresholdMinDb, PR_V26_LIMITS.dynamics.thresholdMaxDb, `${label}.bgmdyn.threshold`);
+  inRange(s.bgmdyn.ratio, PR_V26_LIMITS.dynamics.ratioMin, PR_V26_LIMITS.dynamics.ratioMax, `${label}.bgmdyn.ratio`);
+  inRange(s.bgmdyn.attackMs, 3, PR_V26_LIMITS.dynamics.attackMaxMs, `${label}.bgmdyn.attack`);
+  inRange(s.bgmdyn.releaseMs, PR_V26_LIMITS.dynamics.releaseMinMs, PR_V26_LIMITS.dynamics.releaseMaxMs, `${label}.bgmdyn.release`);
+  inRange(s.bgmdyn.makeUpDb, PR_V26_LIMITS.dynamics.makeUpMinDb, PR_V26_LIMITS.dynamics.makeUpMaxDb, `${label}.bgmdyn.makeUp`);
+  inRange(s.bgmeq.masterGainDb, PR_V26_LIMITS.parametricEq.masterGainMinDb, PR_V26_LIMITS.parametricEq.masterGainMaxDb, `${label}.bgmeq.masterGain`);
+  assert.ok(PR_V26_LIMITS.parametricEq.hpSlopes.includes(s.bgmeq.hpSlopeDb), `${label}.bgmeq.hpSlope valid`);
+
+  const eqFx = chain.effects.find(e => e.id === 'bgmeq');
+  if (eqFx.enabled) {
+    assert.ok(eqFx.params.some(p => p.name === 'Gain（左側總增益）'), `${label}: BGM EQ must use Gain（左側總增益）`);
+  }
+}
+
+const extremeCases = [
+  {
+    name: 'ultra-quiet-clean',
+    voice: makeTestAnalysis({
+      kwRms: -50, tpDb: -35, smpPkDb: -36, noiseFloor: -72, snr: 36,
+      peakToLoudness: 15, crest: 15, lra: 12,
+      bands: { rumble: 0.14, lowMid: 0.32, presence: 0.004, sibilance: 0.01 },
+      sfm8k: 0.10, pSib: -25
+    }),
+    settings: { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }
+  },
+  {
+    name: 'ultra-quiet-spiky-50lufs',
+    voice: makeTestAnalysis({
+      kwRms: -50, tpDb: -5, smpPkDb: -5.5, noiseFloor: -35, snr: 20,
+      peakToLoudness: 45, crest: 45, lra: 40,
+      bands: { rumble: 0.25, lowMid: 0.4, presence: 0.005, sibilance: 0.35, hiss: 0.2, pkSibilance: 18000 }
+    }),
+    settings: { platform: PLATFORM_PRESETS.company_loud, outFmt: 'wav' }
+  },
+  {
+    name: 'ultra-loud-clipping',
+    voice: makeTestAnalysis({
+      kwRms: -4, tpDb: 1.0, smpPkDb: 0.0, nearPeakCount: 500, noiseFloor: -20, snr: 16,
+      peakToLoudness: 5, crest: 5, lra: 35,
+      bands: { sibilance: 0.32, pkSibilance: 100, hiss: 0.18 }
+    }),
+    settings: { platform: PLATFORM_PRESETS.company_loud, outFmt: 'lossy' }
+  },
+  {
+    name: 'extreme-dynamics-plr50-lra50',
+    voice: makeTestAnalysis({
+      kwRms: -26, tpDb: -1, peakToLoudness: 50, crest: 50, lra: 50,
+      noiseFloor: -48, snr: 24, silentRatio: 0.6
+    }),
+    settings: { platform: PLATFORM_PRESETS.company_natural, outFmt: 'wav' }
+  },
+  {
+    name: 'extreme-custom-ceiling',
+    voice: makeTestAnalysis({ kwRms: -18, tpDb: -2, bands: { rumble: 0.2, presence: 0.01, sibilance: 0.01 }, noiseFloor: -68, sfm8k: 0.12 }),
+    settings: { platform: { key: 'custom', label: '極端自訂', targetLufs: 0, targetTp: -120 }, outFmt: 'wav' }
+  }
+];
+
+extremeCases.forEach(tc => {
+  const ch = buildVoiceChain(tc.voice, tc.settings);
+  assertVoiceWithinPrV26Limits(ch, tc.name);
+});
+
+// Verify ultra-quiet prioritizes Audio Gain rather than dumping +35 dB into Dynamics MakeUp
+const ultraQuietSpiky = buildVoiceChain(extremeCases[1].voice, extremeCases[1].settings);
+assert.ok(ultraQuietSpiky.effectiveSettings.clipGainDb >= 20, 'ultra-quiet -50 LUFS prioritizes Audio Gain for main loudness gap');
+assert.ok(ultraQuietSpiky.effectiveSettings.dynamics.makeUpDb <= 24, 'MakeUp stays within PR v26 24 dB limit');
+
+// Verify ultra-loud keeps Dynamics MakeUp non-negative
+const ultraLoudChain = buildVoiceChain(extremeCases[2].voice, extremeCases[2].settings);
+assert.ok(ultraLoudChain.effectiveSettings.clipGainDb < 0, 'ultra-loud attenuates via Audio Gain');
+assert.equal(ultraLoudChain.effectiveSettings.dynamics.makeUpDb, 0, 'MakeUp never goes negative');
+
+// Verify DeEsser mode note references Broadband comparison and all 5 DeNoise focus buttons map cleanly
+const focusFixtures = [
+  { expected: DENOISE_FOCUS_BUTTONS.all, bands: { rumble: 0.02, mid: 0.20, hiss: 0.02 } },
+  { expected: DENOISE_FOCUS_BUTTONS.lower, bands: { rumble: 0.14, mid: 0.20, hiss: 0.02 } },
+  { expected: DENOISE_FOCUS_BUTTONS.mid, bands: { rumble: 0.02, mid: 0.55, hiss: 0.01 } },
+  { expected: DENOISE_FOCUS_BUTTONS.both, bands: { rumble: 0.14, mid: 0.20, hiss: 0.14 } },
+  { expected: DENOISE_FOCUS_BUTTONS.higher, bands: { rumble: 0.02, mid: 0.20, hiss: 0.14 } }
+];
+focusFixtures.forEach((fx, idx) => {
+  const ch = buildVoiceChain(makeTestAnalysis({ noiseFloor: -10, noiseFloorReliable: true, snr: 12, bands: fx.bands }), {
+    platform: PLATFORM_PRESETS.company_loud,
+    outFmt: 'wav'
+  });
+  assertVoiceWithinPrV26Limits(ch, `denoise-focus-${idx}`);
+  assert.equal(ch.effectiveSettings.denoise.focus, fx.expected, `DeNoise focus matches PR v26 icon button #${idx + 1}`);
+});
+
+// Verify extreme BGM (-55 LUFS -> Track Fader capped at +15.0 dB with Audio Gain overflow guidance)
+const extremeQuietBgm = makeTestAnalysis({
+  kwRms: -55, tpDb: -32, lra: 40, actRms: -52,
+  bands: { rumble: 0.20, lowMid: 0.35, mid: 0.30, vocalOverlap: 0.50 },
+  specRatio: clashRatio
+});
+const extremeQuietBgmChain = buildBgmChain(extremeQuietBgm, { platform: PLATFORM_PRESETS.company_loud, duckType: 'vlog' }, voiceClash);
+assertBgmWithinPrV26Limits(extremeQuietBgmChain, 'extreme-quiet-bgm');
+assert.equal(extremeQuietBgmChain.faderPlan.dialogueFaderDb, 15, 'BGM dialogue Track Fader hard-capped at +15.0 dB');
+assert.equal(extremeQuietBgmChain.faderPlan.noSpeechFaderDb, 15, 'BGM no-speech Track Fader hard-capped at +15.0 dB');
+assert.ok(extremeQuietBgmChain.faderPlan.dialogueOverflowDb > 0, 'BGM overflow dB calculated when raw fader > +15 dB');
+const bgmFaderParams = extremeQuietBgmChain.effects.find(e => e.id === 'fader').params;
+assert.ok(
+  bgmFaderParams.some(p => p.note.includes('剩餘 +') && p.note.includes('請改用右鍵 Audio Gain 補足')),
+  'BGM Track Fader overflow note instructs using Audio Gain for remaining gain'
+);
+
+const extremeLoudBgm = makeTestAnalysis({
+  kwRms: -4, tpDb: 1.0, lra: 45, actRms: -2,
+  bands: { rumble: 0.25, lowMid: 0.40, mid: 0.35, vocalOverlap: 0.55 },
+  specRatio: clashRatio
+});
+assertBgmWithinPrV26Limits(
+  buildBgmChain(extremeLoudBgm, { platform: PLATFORM_PRESETS.company_natural, duckType: 'podcast' }, voiceClash),
+  'extreme-loud-bgm'
+);
+
 console.log('Report self-test passed');
-console.log(JSON.stringify({ ok: true, failures: [], checks: 10 }));
+console.log(JSON.stringify({ ok: true, failures: [], checks: 11 }));
