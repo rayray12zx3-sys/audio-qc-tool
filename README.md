@@ -5,11 +5,11 @@
 <!-- PROJECT_PROGRESS:START -->
 ## 開發進度
 
-- **目前狀態：** 🟡 v0.5.1 對齊 Premiere Pro v26 參數名稱與硬性上下限（待 PR 審查、遠端 CI 與 PR v26 實測）
+- **目前狀態：** 🟡 v0.5.2 EBU Tech 3341 / 3342 標準合規與 True Peak / LRA 校準（待 PR 審查、遠端 CI 與 PR v26 實測）
 - **Current milestone：** 尚未定義帶固定分母的後續 milestone，因此不顯示主觀百分比
 - **目前驗證 Gate：** GitHub Actions CI `Verify` 與真實影片素材於 PR 實套耳聽檢查
-- **自動驗證：** 本地 `build`、`lint`、`test:dsp`、`test:report`（含 PR v26 極端邊界壓力測試共 11 項）與 Python Playwright 等價跨瀏覽器 smoke／Chromium E2E 已通過（2026-12-17）
-- **Next action：** 推送 `feat/v0.5.1-pr-v26-limits` 建立 PR，執行遠端 CI 並以真實音檔於 PR v26 實測
+- **自動驗證：** 本地 `build`、`lint`、`test:dsp`（15 項，含 EBU 3341/3342 合規誤差實測）、`test:report`（11 項）與 Python Playwright 等價跨瀏覽器 smoke／Chromium E2E 已通過（2026-12-17）
+- **Next action：** 推送 `feat/v0.5.2-ebu-conformance` 建立 PR，執行遠端 CI 並以真實音檔於 PR v26 實測
 - **Exit condition：** 遠端 CI 全部通過，且真實素材於 PR v26 Audio Track Mixer 實套後的聽感評估已記錄
 - **Last verified：** 2026-12-17
 
@@ -18,6 +18,7 @@
 ✅ v0.4.0 ES Modules & Web Worker architecture
 ✅ v0.5.0 PR Audio Track Mixer pure diagnostic advisor
 ✅ v0.5.1 PR v26 parameter names & hard limits alignment
+✅ v0.5.2 EBU Tech 3341/3342 conformance & True Peak/LRA calibration
 🟡 PR -> GitHub Actions Verify & real PR v26 listening check  ← CURRENT
 ```
 

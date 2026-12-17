@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.5.2';
 export const APP_UPDATED_AT = '2026-12-17';
 
 export const PR_V26_LIMITS = {

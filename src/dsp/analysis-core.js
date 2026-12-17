@@ -64,42 +64,14 @@ export function kwCoeffs(sr) {
   return { hs, hp };
 }
 
-/**
- * Optimized Estimated Integrated Loudness (BS.1770 / EBU R128 gating concept).
- * - Fused dual-biquad streaming per channel (zero full-buffer cloning).
- * - 100ms sub-block energy accumulation + 4-sub-block sliding sum (4x faster than 75% overlap rescanning).
- */
-export function integratedLoudness(channels, sr) {
+function computeKwSubBlockEnergy(channels, sr) {
   const len = channels[0]?.length || 0;
-  if (len === 0 || !channels.length) return -70;
-
-  const { hs, hp } = kwCoeffs(sr);
   const hopSize = Math.max(1, Math.round(0.1 * sr)); // 100ms
-  const blockSize = Math.round(0.4 * sr); // 400ms
-
-  // Short audio (< 400ms): keep exact LUFS calibration continuity with the first 400ms block.
-  if (len < blockSize) {
-    let ms = 0;
-    for (let c = 0; c < channels.length; c++) {
-      const ch = channels[c];
-      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-      let u1 = 0, u2 = 0, v1 = 0, v2 = 0;
-      for (let i = 0; i < len; i++) {
-        const x0 = ch[i];
-        const y0 = hs.b0 * x0 + hs.b1 * x1 + hs.b2 * x2 - hs.a1 * y1 - hs.a2 * y2;
-        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
-        const v0 = hp.b0 * y0 + hp.b1 * u1 + hp.b2 * u2 - hp.a1 * v1 - hp.a2 * v2;
-        u2 = u1; u1 = y0; v2 = v1; v1 = v0;
-        ms += v0 * v0;
-      }
-    }
-    return LUFS_OFFSET + 10 * Math.log10(Math.max(ms / Math.max(len, 1), 1e-12));
-  }
-
-  // Exact 4x100ms sub-block accumulation when blockSize === 4 * hopSize (true for 44.1k, 48k, 96k, etc.)
   const numSubBlocks = Math.floor(len / hopSize);
   const subEnergy = new Float64Array(numSubBlocks);
+  if (!len || !channels.length || !numSubBlocks) return { subEnergy, hopSize };
 
+  const { hs, hp } = kwCoeffs(sr);
   for (let c = 0; c < channels.length; c++) {
     const ch = channels[c];
     let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
@@ -119,16 +91,21 @@ export function integratedLoudness(channels, sr) {
       subEnergy[sb] += sumSq;
     }
   }
+  return { subEnergy, hopSize };
+}
+
+function integratedLoudnessFromSubEnergy(subEnergy, hopSize) {
+  const numSubBlocks = subEnergy.length;
+  if (numSubBlocks < 4) return -70;
 
   const effectiveBlockSamples = hopSize * 4;
   const numBlocks = numSubBlocks - 3;
   const blockMs = new Float64Array(numBlocks);
   const blockLufs = new Float64Array(numBlocks);
 
-  let running = subEnergy[0] + subEnergy[1] + subEnergy[2] + subEnergy[3];
   for (let b = 0; b < numBlocks; b++) {
-    if (b > 0) running += subEnergy[b + 3] - subEnergy[b - 1];
-    const ms = running / effectiveBlockSamples;
+    const sum = subEnergy[b] + subEnergy[b + 1] + subEnergy[b + 2] + subEnergy[b + 3];
+    const ms = sum / effectiveBlockSamples;
     blockMs[b] = ms;
     blockLufs[b] = LUFS_OFFSET + 10 * Math.log10(Math.max(ms, 1e-12));
   }
@@ -159,11 +136,174 @@ export function integratedLoudness(channels, sr) {
   return LUFS_OFFSET + 10 * Math.log10(Math.max(relSum / relCount, 1e-12));
 }
 
+function loudnessRangeFromSubEnergy(subEnergy, hopSize) {
+  const winSubs = 30; // 3.0s short-term blocks updated every 100ms (EBU Tech 3342)
+  const numSubBlocks = subEnergy.length;
+  if (numSubBlocks < winSubs + 1) return 0;
+
+  const blockSamples = hopSize * winSubs;
+  const numBlocks = numSubBlocks - winSubs + 1;
+  const blockMs = new Float64Array(numBlocks);
+  const blockLufs = new Float64Array(numBlocks);
+
+  for (let b = 0; b < numBlocks; b++) {
+    let sum = 0;
+    for (let k = 0; k < winSubs; k++) sum += subEnergy[b + k];
+    const ms = sum / blockSamples;
+    blockMs[b] = ms;
+    blockLufs[b] = LUFS_OFFSET + 10 * Math.log10(Math.max(ms, 1e-12));
+  }
+
+  // Stage 1: Absolute gate (> -70 LUFS)
+  let absSum = 0;
+  let absCount = 0;
+  for (let b = 0; b < numBlocks; b++) {
+    if (blockLufs[b] > -70) {
+      absSum += blockMs[b];
+      absCount++;
+    }
+  }
+  if (absCount < 2) return 0;
+  const loudAbs = LUFS_OFFSET + 10 * Math.log10(Math.max(absSum / absCount, 1e-12));
+
+  // Stage 2: Relative gate (> loudAbs - 20 LU per EBU Tech 3342)
+  const relThreshold = loudAbs - 20;
+  const gated = [];
+  for (let b = 0; b < numBlocks; b++) {
+    if (blockLufs[b] > -70 && blockLufs[b] > relThreshold) {
+      gated.push(blockLufs[b]);
+    }
+  }
+  if (gated.length < 2) return 0;
+  gated.sort((a, b) => a - b);
+  const lo = gated[Math.round((gated.length - 1) * 0.10)];
+  const hi = gated[Math.round((gated.length - 1) * 0.95)];
+  return Math.max(0, hi - lo);
+}
+
 /**
- * Pruned 4x Catmull-Rom Estimated True Peak.
- * Catmull-Rom L1 weight bound is 1.25 (at t=0.5), so any 4-sample neighborhood whose max
- * magnitude is <= currentMax * 0.75 cannot mathematically exceed currentMax.
- * Produces exact bit-identical results to unpruned 4x Catmull-Rom while skipping >95% of samples.
+ * Integrated Loudness (ITU-R BS.1770-4 / EBU Tech 3341 dual gating).
+ * - Fused dual-biquad streaming per channel (zero full-buffer cloning).
+ * - 100ms sub-block energy accumulation + 400ms (4-sub-block) sliding blocks with -70 LUFS / -10 LU gating.
+ */
+export function integratedLoudness(channels, sr) {
+  const len = channels[0]?.length || 0;
+  if (len === 0 || !channels.length) return -70;
+
+  const hopSize = Math.max(1, Math.round(0.1 * sr)); // 100ms
+  const blockSize = Math.round(0.4 * sr); // 400ms
+
+  // Short audio (< 400ms): keep exact LUFS calibration continuity with the first 400ms block.
+  if (len < blockSize || Math.floor(len / hopSize) < 4) {
+    const { hs, hp } = kwCoeffs(sr);
+    let ms = 0;
+    for (let c = 0; c < channels.length; c++) {
+      const ch = channels[c];
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      let u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+      for (let i = 0; i < len; i++) {
+        const x0 = ch[i];
+        const y0 = hs.b0 * x0 + hs.b1 * x1 + hs.b2 * x2 - hs.a1 * y1 - hs.a2 * y2;
+        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+        const v0 = hp.b0 * y0 + hp.b1 * u1 + hp.b2 * u2 - hp.a1 * v1 - hp.a2 * v2;
+        u2 = u1; u1 = y0; v2 = v1; v1 = v0;
+        ms += v0 * v0;
+      }
+    }
+    return LUFS_OFFSET + 10 * Math.log10(Math.max(ms / Math.max(len, 1), 1e-12));
+  }
+
+  const { subEnergy } = computeKwSubBlockEnergy(channels, sr);
+  return integratedLoudnessFromSubEnergy(subEnergy, hopSize);
+}
+
+/**
+ * Loudness Range (EBU Tech 3342):
+ * 3.0s K-weighted blocks updated at 10 Hz, -70 LUFS / -20 LU dual gating, P95 - P10 spread in LU.
+ */
+export function loudnessRange(channels, sr) {
+  const len = channels[0]?.length || 0;
+  if (!len || !channels.length || !sr) return 0;
+  const { subEnergy, hopSize } = computeKwSubBlockEnergy(channels, sr);
+  return loudnessRangeFromSubEnergy(subEnergy, hopSize);
+}
+
+function besselI0(x) {
+  let sum = 1;
+  let term = 1;
+  const x2 = (x * x) / 4;
+  for (let k = 1; k <= 25; k++) {
+    term *= x2 / (k * k);
+    sum += term;
+  }
+  return sum;
+}
+
+function sinc(x) {
+  if (Math.abs(x) < 1e-12) return 1;
+  return Math.sin(Math.PI * x) / (Math.PI * x);
+}
+
+function makePolyphaseTaps(frac, halfLen = 6, beta = 7.0, cutoff = 0.85) {
+  const taps = new Float64Array(halfLen * 2);
+  const i0b = besselI0(beta);
+  let sum = 0;
+  for (let t = 0; t < halfLen * 2; t++) {
+    const k = t - (halfLen - 1);
+    const d = k - frac;
+    const u = d / halfLen;
+    const w = Math.abs(u) < 1 ? besselI0(beta * Math.sqrt(1 - u * u)) / i0b : 0;
+    const h = sinc(cutoff * d) * w;
+    taps[t] = h;
+    sum += h;
+  }
+  for (let t = 0; t < taps.length; t++) taps[t] /= sum;
+  return taps;
+}
+
+const TP_H25 = makePolyphaseTaps(0.25, 6, 7.0, 0.85);
+const TP_H50 = makePolyphaseTaps(0.50, 6, 7.0, 0.85);
+const TP_H75 = makePolyphaseTaps(0.75, 6, 7.0, 0.85);
+export const TRUE_PEAK_FIR_TAPS = { h25: TP_H25, h50: TP_H50, h75: TP_H75 };
+
+const tapsL1 = taps => taps.reduce((s, v) => s + Math.abs(v), 0);
+const TP_MAX_L1 = Math.max(tapsL1(TP_H25), tapsL1(TP_H50), tapsL1(TP_H75));
+// Strictly below 1 / TP_MAX_L1 (with FP margin) so pruned neighborhoods cannot exceed currentMax.
+const TP_PRUNE_FACTOR = 0.99 / TP_MAX_L1;
+
+function evalTruePeakInterval(ch, n, i) {
+  let v1 = 0;
+  let v2 = 0;
+  let v3 = 0;
+  if (i >= 5 && i + 6 < n) {
+    const s0 = ch[i - 5], s1 = ch[i - 4], s2 = ch[i - 3], s3 = ch[i - 2], s4 = ch[i - 1], s5 = ch[i];
+    const s6 = ch[i + 1], s7 = ch[i + 2], s8 = ch[i + 3], s9 = ch[i + 4], s10 = ch[i + 5], s11 = ch[i + 6];
+    v1 = TP_H25[0] * s0 + TP_H25[1] * s1 + TP_H25[2] * s2 + TP_H25[3] * s3
+      + TP_H25[4] * s4 + TP_H25[5] * s5 + TP_H25[6] * s6 + TP_H25[7] * s7
+      + TP_H25[8] * s8 + TP_H25[9] * s9 + TP_H25[10] * s10 + TP_H25[11] * s11;
+    v2 = TP_H50[0] * (s0 + s11) + TP_H50[1] * (s1 + s10) + TP_H50[2] * (s2 + s9)
+      + TP_H50[3] * (s3 + s8) + TP_H50[4] * (s4 + s7) + TP_H50[5] * (s5 + s6);
+    v3 = TP_H75[0] * s0 + TP_H75[1] * s1 + TP_H75[2] * s2 + TP_H75[3] * s3
+      + TP_H75[4] * s4 + TP_H75[5] * s5 + TP_H75[6] * s6 + TP_H75[7] * s7
+      + TP_H75[8] * s8 + TP_H75[9] * s9 + TP_H75[10] * s10 + TP_H75[11] * s11;
+  } else {
+    for (let t = 0; t < 12; t++) {
+      let idx = i - 5 + t;
+      if (idx < 0) idx = 0;
+      else if (idx >= n) idx = n - 1;
+      const s = ch[idx];
+      v1 += TP_H25[t] * s;
+      v2 += TP_H50[t] * s;
+      v3 += TP_H75[t] * s;
+    }
+  }
+  return Math.max(Math.abs(v1), Math.abs(v2), Math.abs(v3));
+}
+
+/**
+ * Pruned 4x 12-tap Kaiser-windowed sinc Polyphase FIR Estimated True Peak (ITU-R BS.1770-4 / EBU Tech 3341).
+ * Any 12-sample neighborhood whose max sample magnitude is <= currentMax * TP_PRUNE_FACTOR
+ * cannot mathematically exceed currentMax, yielding exact parity while skipping quiet regions.
  */
 export function truePeak(channel) {
   const n = channel.length;
@@ -174,37 +314,27 @@ export function truePeak(channel) {
   }
   if (n < 2 || mx === 0) return toDb(mx);
 
-  const pruneFactor = 0.75; // Strictly below mathematical 1 / 1.25 = 0.80 bound
-  let threshold = mx * pruneFactor;
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = channel[i > 0 ? i - 1 : i];
-    const p1 = channel[i];
-    const p2 = channel[i + 1];
-    const p3 = channel[i + 2 < n ? i + 2 : i + 1];
-    const localMax = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2), Math.abs(p3));
-    if (localMax <= threshold) continue;
-
-    // Evaluate Catmull-Rom at t = 0.25, 0.5, 0.75
-    const a0 = 2 * p1;
-    const a1 = -p0 + p2;
-    const a2 = 2 * p0 - 5 * p1 + 4 * p2 - p3;
-    const a3 = -p0 + 3 * p1 - 3 * p2 + p3;
-
-    const v1 = Math.abs(0.5 * (a0 + a1 * 0.25 + a2 * 0.0625 + a3 * 0.015625));
-    const v2 = Math.abs(0.5 * (a0 + a1 * 0.5 + a2 * 0.25 + a3 * 0.125));
-    const v3 = Math.abs(0.5 * (a0 + a1 * 0.75 + a2 * 0.5625 + a3 * 0.421875));
-    const cand = Math.max(v1, v2, v3);
-    if (cand > mx) {
-      mx = cand;
-      threshold = mx * pruneFactor;
+  let threshold = mx * TP_PRUNE_FACTOR;
+  let nextEval = 0;
+  for (let j = 0; j < n; j++) {
+    if (Math.abs(channel[j]) <= threshold) continue;
+    const iStart = Math.max(nextEval, j - 6);
+    const iEnd = Math.min(n - 2, j + 5);
+    for (let i = iStart; i <= iEnd; i++) {
+      const cand = evalTruePeakInterval(channel, n, i);
+      if (cand > mx) {
+        mx = cand;
+        threshold = mx * TP_PRUNE_FACTOR;
+      }
     }
+    if (iEnd + 1 > nextEval) nextEval = iEnd + 1;
   }
   return toDb(mx);
 }
 
 /**
- * Compute per-100ms window peak dB across all channels (including pruned 4x Catmull-Rom ISP checks
- * when sample magnitude >= 0.5), enabling dynamic peak-exceedance marker detection at any target ceiling.
+ * Compute per-100ms window peak dB across all channels (including pruned 4x polyphase FIR ISP checks
+ * when sample magnitude >= 0.45), enabling dynamic peak-exceedance marker detection at any target ceiling.
  */
 export function computeWindowPeakDb(channels, sr) {
   const len = channels[0]?.length || 0;
@@ -214,7 +344,6 @@ export function computeWindowPeakDb(channels, sr) {
   const winSamples = Math.max(1, Math.round(sr * 0.1));
   const numWindows = Math.ceil(len / winSamples);
   const out = new Float32Array(numWindows);
-  const pruneFactor = 0.75;
 
   for (let w = 0; w < numWindows; w++) {
     const s0 = w * winSamples;
@@ -228,28 +357,26 @@ export function computeWindowPeakDb(channels, sr) {
       }
     }
     if (winMax >= 0.45 && s1 - s0 >= 2) {
-      let threshold = winMax * pruneFactor;
+      let threshold = winMax * TP_PRUNE_FACTOR;
       const ispEnd = Math.min(s1, len - 1);
-      for (let c = 0; c < chCount; c++) {
-        const ch = channels[c];
-        for (let i = s0; i < ispEnd; i++) {
-          const p0 = ch[i > 0 ? i - 1 : i];
-          const p1 = ch[i];
-          const p2 = ch[i + 1];
-          const p3 = ch[i + 2 < len ? i + 2 : i + 1];
-          const localMax = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2), Math.abs(p3));
-          if (localMax <= threshold) continue;
-          const a0 = 2 * p1;
-          const a1 = -p0 + p2;
-          const a2 = 2 * p0 - 5 * p1 + 4 * p2 - p3;
-          const a3 = -p0 + 3 * p1 - 3 * p2 + p3;
-          const v1 = Math.abs(0.5 * (a0 + a1 * 0.25 + a2 * 0.0625 + a3 * 0.015625));
-          const v2 = Math.abs(0.5 * (a0 + a1 * 0.5 + a2 * 0.25 + a3 * 0.125));
-          const v3 = Math.abs(0.5 * (a0 + a1 * 0.75 + a2 * 0.5625 + a3 * 0.421875));
-          const cand = Math.max(v1, v2, v3);
-          if (cand > winMax) {
-            winMax = cand;
-            threshold = winMax * pruneFactor;
+      if (ispEnd > s0) {
+        const jStart = Math.max(0, s0 - 5);
+        const jEnd = Math.min(len - 1, ispEnd + 5);
+        for (let c = 0; c < chCount; c++) {
+          const ch = channels[c];
+          let nextEval = s0;
+          for (let j = jStart; j <= jEnd; j++) {
+            if (Math.abs(ch[j]) <= threshold) continue;
+            const iStart = Math.max(nextEval, j - 6);
+            const iEnd = Math.min(ispEnd - 1, j + 5);
+            for (let i = iStart; i <= iEnd; i++) {
+              const cand = evalTruePeakInterval(ch, len, i);
+              if (cand > winMax) {
+                winMax = cand;
+                threshold = winMax * TP_PRUNE_FACTOR;
+              }
+            }
+            if (iEnd + 1 > nextEval) nextEval = iEnd + 1;
           }
         }
       }
@@ -697,10 +824,17 @@ export function analyzeAudio(input, onProgress, options = {}) {
   const tpDb = Math.max(...channels.map(truePeak), toDb(0));
   const windowPeakDb = computeWindowPeakDb(channels, sr);
 
-  report('計算 K-Weighting 閘門響度…', 0.48);
-  const kwRms = integratedLoudness(channels, sr);
+  report('計算 K-Weighting 閘門響度與 LRA…', 0.48);
+  const blockSize = Math.round(0.4 * sr);
+  const hopSize = Math.max(1, Math.round(0.1 * sr));
+  const useSubBlocks = len >= blockSize && Math.floor(len / hopSize) >= 4;
+  const kwSub = useSubBlocks ? computeKwSubBlockEnergy(channels, sr) : null;
+  const kwRms = kwSub
+    ? integratedLoudnessFromSubEnergy(kwSub.subEnergy, kwSub.hopSize)
+    : integratedLoudness(channels, sr);
+  const lra = kwSub ? loudnessRangeFromSubEnergy(kwSub.subEnergy, kwSub.hopSize) : 0;
 
-  report('分析動態範圍與靜音谷底…', 0.65);
+  report('分析底噪與靜音停頓…', 0.65);
   const fLen = Math.max(1, Math.round(sr * 0.05));
   const frameSec = sr > 0 ? fLen / sr : 0.05;
   const fDbs = [];
@@ -714,8 +848,6 @@ export function analyzeAudio(input, onProgress, options = {}) {
   const sorted = [...fDbs].sort((a, b) => a - b);
   const noiseFloor = pctile(sorted, 0.10);
   const medianDb = pctile(sorted, 0.50);
-  const p95Db = pctile(sorted, 0.95);
-  const lra = p95Db - noiseFloor;
   const pauseSeparationDb = medianDb - noiseFloor;
 
   // Pause-aware noise floor reliability check:

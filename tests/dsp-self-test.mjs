@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  TRUE_PEAK_FIR_TAPS,
   analyzeAudio,
   integratedLoudness,
+  loudnessRange,
   resolveProblemMarkers,
   truePeak
 } from '../src/dsp/analysis-core.js';
@@ -65,12 +67,16 @@ for (let i = 0; i < ispSignal.length; i++) {
 }
 function bruteForceTruePeak(ch) {
   let mx = 0;
-  for (let i = 0; i < ch.length; i++) mx = Math.max(mx, Math.abs(ch[i]));
-  for (let i = 0; i < ch.length - 1; i++) {
-    const p0 = ch[i > 0 ? i - 1 : i], p1 = ch[i], p2 = ch[i + 1], p3 = ch[i + 2 < ch.length ? i + 2 : i + 1];
-    for (let k = 1; k <= 3; k++) {
-      const t = k * 0.25, t2 = t * t, t3 = t2 * t;
-      const v = 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+  const n = ch.length;
+  for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(ch[i]));
+  const phases = [TRUE_PEAK_FIR_TAPS.h25, TRUE_PEAK_FIR_TAPS.h50, TRUE_PEAK_FIR_TAPS.h75];
+  for (let i = 0; i < n - 1; i++) {
+    for (const taps of phases) {
+      let v = 0;
+      for (let t = 0; t < 12; t++) {
+        const idx = Math.max(0, Math.min(n - 1, i - 5 + t));
+        v += taps[t] * ch[idx];
+      }
       mx = Math.max(mx, Math.abs(v));
     }
   }
@@ -160,11 +166,128 @@ assert.ok(multiSpikeRes.markers.all.length >= 8, 'all separated peak spikes reco
 assert.equal(multiSpikeRes.markers.top.length, 5, 'quick-jump markers.top capped at 5 items');
 assertFiniteDeep(multiSpikeRes, 'multi-spike-result');
 
+function makeSineSignal(seconds, freqHz, amplitude, sampleRate = 48000, phase = 0) {
+  const n = Math.round(seconds * sampleRate);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = amplitude * Math.sin((2 * Math.PI * freqHz * i) / sampleRate + phase);
+  }
+  return out;
+}
+
+function makeSegmentedTone(segments, freqHz = 1000, sampleRate = 48000) {
+  const total = segments.reduce((sum, [sec]) => sum + Math.round(sec * sampleRate), 0);
+  const out = new Float32Array(total);
+  let pos = 0;
+  for (const [sec, peakDb] of segments) {
+    const len = Math.round(sec * sampleRate);
+    if (Number.isFinite(peakDb)) {
+      const amp = Math.pow(10, peakDb / 20);
+      for (let i = 0; i < len; i++) {
+        out[pos + i] = amp * Math.sin((2 * Math.PI * freqHz * (pos + i)) / sampleRate);
+      }
+    }
+    pos += len;
+  }
+  return out;
+}
+
+// 12. EBU Tech 3341 / ITU-R BS.1770-4: 1 kHz reference sine wave loudness (+/- 0.5 LU).
+const ampMinus23Peak = Math.pow(10, -23 / 20);
+const refStereo48 = makeSineSignal(5, 1000, ampMinus23Peak, 48000);
+const lufsStereo48 = integratedLoudness([refStereo48, refStereo48], 48000);
+approx(lufsStereo48, -23.0, 0.5, 'EBU 3341 stereo 1kHz -23 dBFS peak (48kHz)');
+approx(analyzeAudio(buffer([refStereo48, refStereo48], 48000)).kwRms, lufsStereo48, 1e-9, 'analyzeAudio kwRms matches integratedLoudness');
+
+const refStereo44 = makeSineSignal(5, 1000, ampMinus23Peak, 44100);
+const lufsStereo44 = integratedLoudness([refStereo44, refStereo44], 44100);
+approx(lufsStereo44, -23.0, 0.5, 'EBU 3341 stereo 1kHz -23 dBFS peak (44.1kHz)');
+
+const refMonoRms = makeSineSignal(5, 1000, Math.SQRT2 * ampMinus23Peak, 48000);
+const lufsMonoRms = integratedLoudness([refMonoRms], 48000);
+approx(lufsMonoRms, -23.0, 0.5, 'EBU 3341 mono 1kHz -23 dBFS RMS (48kHz)');
+
+const lufsMonoPeak = integratedLoudness([refStereo48], 48000);
+approx(lufsMonoPeak, -26.0103, 0.5, 'EBU 3341 mono 1kHz -23 dBFS peak (48kHz)');
+
+// 13. EBU Tech 3341 dual gating (-70 LUFS absolute / -10 LU relative).
+const halfSilent = makeSegmentedTone([[10, -23], [10, -Infinity]]);
+const lufsHalfSilent = integratedLoudness([halfSilent, halfSilent], 48000);
+approx(lufsHalfSilent, lufsStereo48, 0.5, 'EBU 3341 -70 LUFS absolute gate excludes 50% pure silence');
+assert.ok(lufsHalfSilent > -24.0, '50% silence must not pull integrated LUFS down toward -26');
+
+const subGateTone = makeSineSignal(5, 1000, Math.pow(10, -75 / 20), 48000);
+assert.equal(integratedLoudness([subGateTone, subGateTone], 48000), -70, 'signal below -70 LUFS returns gated floor');
+
+const hiRefTone = makeSineSignal(10, 1000, Math.pow(10, -18 / 20), 48000);
+const lufsHiRef = integratedLoudness([hiRefTone, hiRefTone], 48000);
+const hiPlusQuietBg = makeSegmentedTone([[10, -18], [10, -33]]); // quiet tail is -15 dB below main section
+const lufsRelativeGated = integratedLoudness([hiPlusQuietBg, hiPlusQuietBg], 48000);
+approx(lufsRelativeGated, lufsHiRef, 0.5, 'EBU 3341 -10 LU relative gate excludes -15 dB quiet background');
+
+// 14. EBU Tech 3341 / BS.1770-4 Inter-Sample True Peak (48kHz, 12kHz fs/4, 45deg phase -> 0.0 dBTP).
+const isp48k12k = makeSineSignal(0.1, 12000, 1.0, 48000, Math.PI / 4);
+const ispRes = analyzeAudio(buffer([isp48k12k], 48000), null, { targetTp: -3.0 });
+approx(ispRes.smpPkDb, -3.0103, 0.02, 'fs/4 45deg full-scale sine sample peak near -3.01 dBFS');
+approx(ispRes.tpDb, 0.0, 0.5, 'EBU 3341 4x polyphase FIR recovers 0.0 dBTP inter-sample peak');
+assert.ok(ispRes.tpDb > ispRes.smpPkDb + 2.5, 'True Peak clearly exceeds Sample Peak on fs/4 45deg');
+assert.ok(ispRes.markers.all.some(m => m.type === 'peak'), 'ISP exceeding -3.0 dBTP triggers peak marker despite -3.01 dBFS sample peak');
+
+const dcConst = new Float32Array(256).fill(0.5);
+approx(truePeak(dcConst), db(0.5), 0.001, '4x polyphase FIR preserves exact DC level at boundaries');
+
+// 15. EBU Tech 3342 Loudness Range (LRA): 3s blocks, -70 LUFS / -20 LU dual gating, P95 - P10.
+const lra10Seg = makeSegmentedTone([[10, -20], [10, -30]]);
+const lra10Res = analyzeAudio(buffer([lra10Seg, lra10Seg], 48000));
+approx(lra10Res.lra, 10.0, 1.0, 'EBU 3342 10 dB two-segment LRA');
+approx(lra10Res.lra, loudnessRange([lra10Seg, lra10Seg], 48000), 1e-9, 'analyzeAudio lra matches loudnessRange export');
+
+const lra10WithSilSeg = makeSegmentedTone([[5, -Infinity], [10, -20], [10, -30]]);
+const lra10WithSilRes = analyzeAudio(buffer([lra10WithSilSeg, lra10WithSilSeg], 48000));
+approx(lra10WithSilRes.lra, 10.0, 1.0, 'EBU 3342 silence excluded by -70 LUFS absolute gate');
+
+const lra15Seg = makeSegmentedTone([[20, -20], [20, -35]]);
+const lra15Val = loudnessRange([lra15Seg, lra15Seg], 48000);
+approx(lra15Val, 15.0, 1.0, 'EBU 3342 15 dB two-segment LRA');
+
+const lraConstVal = loudnessRange([refStereo48, refStereo48], 48000);
+approx(lraConstVal, 0.0, 0.2, 'EBU 3342 constant 1kHz tone LRA near 0 LU');
+
+const lraRelGatedSeg = makeSegmentedTone([[10, -18], [10, -28], [10, -48]]);
+const lraRelGatedVal = loudnessRange([lraRelGatedSeg, lraRelGatedSeg], 48000);
+assert.ok(lraRelGatedVal >= 9.0 && lraRelGatedVal <= 13.0, `EBU 3342 -20 LU relative gate bounds quiet -48 LUFS bed (got ${lraRelGatedVal})`);
+
+const round4 = v => Math.round(v * 10000) / 10000;
+
 console.log(JSON.stringify({
   ok: true,
   fixtures: [
     'mono', 'identical-stereo', 'left-hot', 'anti-phase', 'short', 'zero',
     'pruned-true-peak-parity', 'pause-aware-noise-floor', 'surround-waveform',
-    'company-minus-3dbtp-peak-markers', 'sibilance-noise-top5-markers'
-  ]
+    'company-minus-3dbtp-peak-markers', 'sibilance-noise-top5-markers',
+    'ebu-3341-1khz-reference-loudness', 'ebu-3341-dual-gating',
+    'ebu-3341-inter-sample-true-peak', 'ebu-3342-loudness-range'
+  ],
+  conformance: {
+    stereo1kMinus23_48k_lufs: round4(lufsStereo48),
+    stereo1kMinus23_48k_errLu: round4(lufsStereo48 - (-23.0)),
+    stereo1kMinus23_44k_lufs: round4(lufsStereo44),
+    stereo1kMinus23_44k_errLu: round4(lufsStereo44 - (-23.0)),
+    mono1kRmsMinus23_48k_lufs: round4(lufsMonoRms),
+    mono1kRmsMinus23_48k_errLu: round4(lufsMonoRms - (-23.0)),
+    mono1kPeakMinus23_48k_lufs: round4(lufsMonoPeak),
+    mono1kPeakMinus23_48k_errLu: round4(lufsMonoPeak - (-26.0103)),
+    gateHalfSilence_lufs: round4(lufsHalfSilent),
+    gateHalfSilence_errLu: round4(lufsHalfSilent - lufsStereo48),
+    gateRelMinus15dB_lufs: round4(lufsRelativeGated),
+    gateRelMinus15dB_errLu: round4(lufsRelativeGated - lufsHiRef),
+    isp12k45deg_smpPkDbfs: round4(ispRes.smpPkDb),
+    isp12k45deg_tpDbtp: round4(ispRes.tpDb),
+    isp12k45deg_errDbtp: round4(ispRes.tpDb - 0.0),
+    lra10dB_lu: round4(lra10Res.lra),
+    lra10dBWithSilence_lu: round4(lra10WithSilRes.lra),
+    lra15dB_lu: round4(lra15Val),
+    lraConst_lu: round4(lraConstVal),
+    lraRelGated_lu: round4(lraRelGatedVal)
+  }
 }));
