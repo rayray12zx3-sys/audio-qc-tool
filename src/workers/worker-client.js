@@ -1,5 +1,4 @@
 import { analyzeAudio } from '../dsp/analysis-core.js';
-import { finalizeMasterAndEncode } from '../dsp/mastering-core.js';
 
 export class AbortError extends Error {
   constructor(message = '已取消作業') {
@@ -9,7 +8,7 @@ export class AbortError extends Error {
 }
 
 /**
- * Manages dedicated Web Worker jobs per slot (e.g. 'analyze-voice', 'analyze-bgm', 'export-voice', 'export-bgm').
+ * Manages dedicated Web Worker jobs per diagnostic analysis slot (e.g. 'analyze-voice', 'analyze-bgm').
  * Cancelling or starting a new job on the same slot immediately terminates the previous Worker
  * so stale CPU/memory work stops right away.
  */
@@ -58,7 +57,7 @@ export class AudioWorkerManager {
           if (typeof onProgress === 'function') onProgress(msg.stage, msg.progress);
           return;
         }
-        if (msg.type === 'analyze-result' || msg.type === 'export-result') {
+        if (msg.type === 'analyze-result') {
           this.activeSlots.delete(slot);
           worker.terminate();
           resolve(msg);
@@ -82,9 +81,9 @@ export class AudioWorkerManager {
     });
   }
 
-  analyzeTrack(trackId, audioBuffer, onProgress) {
+  analyzeTrack(trackId, audioBuffer, onProgress, options = {}) {
     const channels = Array.from({ length: audioBuffer.numberOfChannels }, (_, c) => {
-      // Copy once so the original AudioBuffer stays intact for A/B playback & offline export
+      // Copy once so the original AudioBuffer stays intact for raw waveform inspection playback
       return new Float32Array(audioBuffer.getChannelData(c));
     });
     const transfer = channels.map(ch => ch.buffer);
@@ -94,22 +93,12 @@ export class AudioWorkerManager {
         type: 'analyze',
         channels,
         sampleRate: audioBuffer.sampleRate,
-        duration: audioBuffer.duration
+        duration: audioBuffer.duration,
+        options
       },
       transfer,
       onProgress,
-      progress => ({ analysis: analyzeAudio(audioBuffer, progress) })
+      progress => ({ analysis: analyzeAudio(audioBuffer, progress, options) })
     ).then(res => res.analysis);
-  }
-
-  finalizeExport(slot, channels, sampleRate, options, onProgress) {
-    const transfer = channels.map(ch => ch.buffer);
-    return this.runSlot(
-      slot,
-      { type: 'finalize-export', channels, sampleRate, options },
-      transfer,
-      onProgress,
-      progress => finalizeMasterAndEncode(channels, sampleRate, options, progress)
-    );
   }
 }

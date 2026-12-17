@@ -2,60 +2,55 @@ import {
   ANALYSIS_LIMITS,
   APP_UPDATED_AT,
   APP_VERSION,
-  BGM_LEVEL_MODES,
+  DEFAULT_PLATFORM_KEY,
   PLATFORM_PRESETS,
   clamp
 } from './config.js';
-import { LiveAuditionEngine, renderTrackOffline } from './audio/live-engine.js';
+import { RawInspectionPlayer } from './audio/live-engine.js';
+import { resolveProblemMarkers } from './dsp/analysis-core.js';
 import {
   buildBgmChain,
-  buildMixPlan,
+  buildEssentialSoundDuckPlan,
   buildReportData,
   buildTrackReport,
   buildVoiceChain,
   diagBgm,
   diagVoice,
+  formatEffectCopyText,
   formatReportText,
   getEffectiveTp,
   makeTestAnalysis
 } from './rules/engine.js';
 import {
-  formatControlValue,
   renderChain,
   renderDiags,
-  renderExportVerification,
+  renderEssentialSoundSection,
   renderFxList,
   renderMetrics,
-  renderMixSection,
   renderSpectrum,
   renderTrackSummary
 } from './ui/renderers.js';
-import { drawWaveform, formatTime } from './ui/waveform.js';
+import { drawWaveform, formatTime, renderWaveformMarkers } from './ui/waveform.js';
 import { AbortError, AudioWorkerManager } from './workers/worker-client.js';
 
 // ===== Application State =====
 const state = {
   activeTrack: 'voice',
   settings: {
-    platform: PLATFORM_PRESETS.youtube,
+    platform: PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY],
     outFmt: 'wav',
-    duckType: 'vlog',
-    mixAlignMode: 'target', // 'target' | 'raw'
-    bgmLevelMode: 'keep',   // 'keep' | 'reference' | 'bed'
-    exportBitDepth: 24
+    duckType: 'vlog'
   },
   tracks: {
-    voice: null, // { filename, size, audioBuffer, analysis, overrides, lastExport }
+    voice: null, // { filename, size, audioBuffer, analysis }
     bgm: null
   },
-  mixOverrides: {},
-  runs: { voice: 0, bgm: 0 },
-  exporting: { voice: false, bgm: false }
+  runs: { voice: 0, bgm: 0 }
 };
 
 let audioCtx = null;
 const workerManager = new AudioWorkerManager();
-const audition = new LiveAuditionEngine();
+const player = new RawInspectionPlayer();
 let copyFeedbackTimer = null;
 let copyButtonIdleHtml = '';
 
@@ -67,6 +62,13 @@ function getAudioContext() {
     audioCtx = new AudioCtx();
   }
   return audioCtx;
+}
+
+function syncTopbarHeightVar() {
+  const bar = $('topbar');
+  if (!bar) return;
+  const h = Math.round(bar.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
 }
 
 // ===== Progress & Status Helpers =====
@@ -107,81 +109,95 @@ function hideOverlay() {
   ov.setAttribute('aria-busy', 'false');
 }
 
-// ===== Chain & Live Audio Helpers =====
+// ===== Resolved Chains & Player Transport =====
 function getResolvedChain(trackId) {
   const session = state.tracks[trackId];
   if (!session?.analysis) return null;
   if (trackId === 'voice') {
-    return buildVoiceChain(session.analysis, state.settings, session.overrides);
+    return buildVoiceChain(session.analysis, state.settings);
   }
-  return buildBgmChain(session.analysis, state.settings, session.overrides, state.tracks.voice?.analysis || null);
+  return buildBgmChain(session.analysis, state.settings, state.tracks.voice?.analysis || null);
 }
 
-function getAuditionConfig(target) {
-  if (target === 'voice') {
-    const s = state.tracks.voice;
-    const chain = getResolvedChain('voice');
-    if (!s?.audioBuffer || !chain) return null;
-    return { target: 'voice', voiceBuffer: s.audioBuffer, effectiveSettings: chain.effectiveSettings };
-  }
-  if (target === 'bgm') {
-    const s = state.tracks.bgm;
-    const chain = getResolvedChain('bgm');
-    if (!s?.audioBuffer || !chain) return null;
-    return { target: 'bgm', bgmBuffer: s.audioBuffer, effectiveSettings: chain.effectiveSettings };
-  }
-  return null;
+function syncLoopButtons() {
+  document.querySelectorAll('.loop-btn').forEach(btn => {
+    btn.classList.toggle('active', player.loopSegment);
+    btn.setAttribute('aria-pressed', String(player.loopSegment));
+    btn.textContent = player.loopSegment ? '3 秒循環：開' : '單次 3 秒';
+  });
 }
 
 function updateTransportUI(scope, currentSec = 0, durationSec = 0, playing = false) {
   const playBtn = $('play-' + scope);
   const timeEl = $('time-' + scope);
+  const segEl = $('seg-' + scope);
+  const session = state.tracks[scope];
+  const dur = durationSec || session?.analysis?.dur || 0;
+  const isActiveTarget = player.target === scope;
+  const seg = player.getSegment();
+
   if (playBtn) {
-    const isActiveTarget = playing && audition.target === scope;
-    playBtn.textContent = isActiveTarget ? '暫停' : '試聽播放';
-    playBtn.setAttribute('aria-pressed', String(isActiveTarget));
+    const isPlayingHere = playing && isActiveTarget;
+    playBtn.textContent = isPlayingHere ? '暫停' : '播放 3 秒原音';
+    playBtn.setAttribute('aria-pressed', String(isPlayingHere));
   }
   if (timeEl) {
-    const dur = durationSec || state.tracks[scope]?.analysis?.dur || 0;
-    const cur = audition.target === scope ? currentSec : 0;
+    const cur = isActiveTarget ? currentSec : 0;
     timeEl.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
   }
-  if ((scope === 'voice' || scope === 'bgm') && state.tracks[scope]?.analysis?.waveform) {
-    const dur = durationSec || state.tracks[scope].analysis.dur || 1;
-    const ratio = audition.target === scope && dur > 0 ? currentSec / dur : 0;
-    drawWaveform($('wf-' + scope), state.tracks[scope].analysis.waveform, {
+  if (segEl) {
+    segEl.textContent = isActiveTarget && seg.active
+      ? `區段 ${formatTime(seg.startSec)}–${formatTime(seg.endSec)}`
+      : '';
+  }
+
+  if (session?.analysis?.waveform) {
+    const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
+    const resolved = resolveProblemMarkers(session.analysis, effTp);
+    const ratio = isActiveTarget && dur > 0 ? currentSec / dur : 0;
+    drawWaveform($('wf-' + scope), session.analysis.waveform, {
       trackId: scope,
       progressRatio: ratio,
-      mode: audition.mode
+      durationSec: dur,
+      markers: resolved.all,
+      activeSegment: isActiveTarget && seg.active ? seg : null
     });
   }
 }
 
-function syncAllModeButtons() {
-  document.querySelectorAll('.ab-btn').forEach(btn => {
-    const active = btn.dataset.mode === audition.mode;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
-  ['voice', 'bgm'].forEach(tid => {
-    if (state.tracks[tid]?.analysis?.waveform) {
-      const dur = state.tracks[tid].analysis.dur || 1;
-      const ratio = audition.target === tid ? audition.getCurrentTime() / dur : 0;
-      drawWaveform($('wf-' + tid), state.tracks[tid].analysis.waveform, {
-        trackId: tid,
-        progressRatio: ratio,
-        mode: audition.mode
-      });
-    }
-  });
+player.onTimeUpdate = (cur, dur, playing) => {
+  if (player.target) updateTransportUI(player.target, cur, dur, playing);
+};
+player.onEnded = () => {
+  ['voice', 'bgm'].forEach(sc => updateTransportUI(sc, player.target === sc ? player.segmentStart : 0, 0, false));
+};
+
+// ===== Step 2 Prerequisite Guard =====
+function renderBgmStepGuard() {
+  const guard = $('bgmStepGuard');
+  const textEl = $('bgmStepGuardText');
+  const btn = $('goStep1Btn');
+  if (!guard || !textEl) return;
+
+  const voiceSession = state.tracks.voice;
+  if (!voiceSession?.analysis) {
+    guard.classList.add('is-warning');
+    guard.classList.remove('is-locked');
+    textEl.textContent = '請先完成步驟 1 人聲分析，系統才能以人聲為基準計算 BGM 參數（若先匯入 BGM 仍可防呆進行單軌估算，待補齊人聲後會自動重算）。';
+    if (btn) btn.hidden = false;
+  } else {
+    guard.classList.remove('is-warning');
+    guard.classList.add('is-locked');
+    textEl.innerHTML = `已鎖定步驟 1 人聲基準（<b>${escapeSimple(voiceSession.filename)}</b> · 實測 <b>${voiceSession.analysis.kwRms.toFixed(1)} LUFS</b> → 目標 <b>${state.settings.platform.targetLufs} LUFS</b>），下方 BGM Track Fader 與避讓 EQ 將以此基準自動計算。`;
+    if (btn) btn.hidden = true;
+  }
 }
 
-audition.onTimeUpdate = (cur, dur, playing) => {
-  if (audition.target) updateTransportUI(audition.target, cur, dur, playing);
-};
-audition.onEnded = () => {
-  ['voice', 'bgm'].forEach(sc => updateTransportUI(sc, 0, 0, false));
-};
+function escapeSimple(s) {
+  return String(s ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+}
 
 // ===== Rendering =====
 function renderTrack(trackId) {
@@ -202,52 +218,47 @@ function renderTrack(trackId) {
     ? diagVoice(a, state.settings)
     : diagBgm(a, state.settings, state.tracks.voice?.analysis || null);
   const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
+  const resolvedMarkers = resolveProblemMarkers(a, effTp);
 
   renderChain($('chain-' + trackId), chain.flags, trackId);
   renderTrackSummary($('sum-' + trackId), report);
   renderMetrics($('mg-' + trackId), a, state.settings);
+
+  const seg = player.target === trackId ? player.getSegment() : null;
   drawWaveform($('wf-' + trackId), a.waveform, {
     trackId,
-    progressRatio: audition.target === trackId ? audition.getCurrentTime() / Math.max(a.dur, 0.01) : 0,
-    mode: audition.mode
+    progressRatio: player.target === trackId ? player.getCurrentTime() / Math.max(a.dur, 0.01) : 0,
+    durationSec: a.dur,
+    markers: resolvedMarkers.all,
+    activeSegment: seg && seg.active ? seg : null
   });
+  renderWaveformMarkers($('wf-markers-' + trackId), resolvedMarkers.top, trackId);
+
   renderSpectrum($('sp-' + trackId), a.specRatio);
   renderDiags($('dl-' + trackId), diags);
   renderFxList($('fl-' + trackId), chain.effects, trackId);
-  renderExportVerification(
-    $('verify-' + trackId),
-    a,
-    session.lastExport,
-    session.lastExport?.targetLufs !== undefined
-      ? session.lastExport.targetLufs
-      : (trackId === 'voice' ? state.settings.platform.targetLufs : chain.levelPlan?.targetLufs ?? null),
-    effTp
-  );
 
-  // Update transport & export button availability (preview fixtures without real AudioBuffer still render UI cleanly)
   const hasAudio = Boolean(session.audioBuffer);
   const playBtn = $('play-' + trackId);
-  const exportBtn = $('export-' + trackId);
+  const loopBtn = $('loop-' + trackId);
   if (playBtn) {
     playBtn.disabled = !hasAudio;
-    playBtn.title = hasAudio ? '即時 A/B 試聽原始與調音效果' : 'Preview 模式無音訊緩衝，上傳真實音檔即可試聽';
+    playBtn.title = hasAudio ? '播放目前選取或預設的 3 秒原音區段' : 'Preview 模式無音訊緩衝，上傳真實音檔即可查核原音';
   }
-  if (exportBtn) {
-    exportBtn.disabled = !hasAudio || state.exporting[trackId];
-    exportBtn.title = hasAudio ? '套用目前效果鏈與 Look-Ahead Limiter 並獨立輸出 WAV' : '請上傳音檔以獨立輸出 WAV';
+  if (loopBtn) {
+    loopBtn.disabled = !hasAudio;
   }
+
   const targetBadge = $('delta-' + trackId);
   if (targetBadge) {
     if (trackId === 'voice') {
       targetBadge.textContent = `${a.kwRms.toFixed(1)} → ${state.settings.platform.targetLufs} LUFS`;
     } else {
-      const lp = chain.levelPlan;
-      targetBadge.textContent = lp && Number.isFinite(lp.targetLufs)
-        ? `${a.kwRms.toFixed(1)} → ${lp.targetLufs.toFixed(1)} LUFS · ${lp.modeMeta.short}`
-        : `${a.kwRms.toFixed(1)} LUFS · 保留原曲 · 上限 ${effTp} dBTP`;
+      const fp = chain.faderPlan;
+      targetBadge.textContent = `對白推桿 ${fp.dialogueFaderDb >= 0 ? '+' : ''}${fp.dialogueFaderDb.toFixed(1)} dB（目標墊底 ${fp.targetBedLufs.toFixed(1)} LUFS）`;
     }
   }
-  updateTransportUI(trackId, audition.target === trackId ? audition.getCurrentTime() : 0, a.dur, audition.isPlaying);
+  updateTransportUI(trackId, player.target === trackId ? player.getCurrentTime() : 0, a.dur, player.isPlaying);
 
   resEl?.classList.add('show');
   tabEl?.classList.add('done');
@@ -266,8 +277,8 @@ function renderMix() {
   if (emptyEl) emptyEl.hidden = true;
   if (secEl) secEl.hidden = false;
 
-  const mixPlan = buildMixPlan(vs.analysis, bs.analysis, state.settings, state.mixOverrides);
-  renderMixSection(
+  const duckPlan = buildEssentialSoundDuckPlan(vs.analysis, bs.analysis, state.settings);
+  renderEssentialSoundSection(
     {
       mixBars: $('mixBars'),
       mixNote: $('mixNote'),
@@ -275,7 +286,7 @@ function renderMix() {
     },
     vs.analysis,
     bs.analysis,
-    mixPlan
+    duckPlan
   );
 }
 
@@ -294,31 +305,24 @@ function updateCopyButtonState() {
   const ready = hasAnyAnalyzedTrack() && customValid;
   btn.disabled = !ready;
   btn.title = ready
-    ? '複製完整分析與調音參數報告'
-    : customValid ? '請先完成至少一軌分析，再複製報告' : '請先修正自訂響度與 True Peak 數值';
+    ? '複製完整 Premiere Pro Audio Track Mixer 設定清單'
+    : customValid ? '請先完成至少一軌分析，再複製設定清單' : '請先修正自訂響度與 True Peak 數值';
 }
 
 function rerenderAll() {
+  renderBgmStepGuard();
   renderTrack('voice');
   renderTrack('bgm');
   renderMix();
   updateCopyButtonState();
-  if (audition.isPlaying && audition.target) {
-    const cfg = getAuditionConfig(audition.target);
-    if (cfg) audition.refreshLiveParams(cfg);
-  }
 }
 
 function clearTrackState(tid) {
-  if (audition.target === tid) {
-    audition.stop(true);
+  if (player.target === tid) {
+    player.stop(true);
   }
   state.tracks[tid] = null;
-  renderTrack(tid);
-  // If voice changed/cleared, BGM cross-track masking needs re-evaluation
-  if (tid === 'voice' && state.tracks.bgm?.analysis) renderTrack('bgm');
-  renderMix();
-  updateCopyButtonState();
+  rerenderAll();
 }
 
 // ===== File Preflight & Worker Analysis =====
@@ -401,25 +405,35 @@ async function handleFile(tid, file) {
     const audioBuffer = await ctx.decodeAudioData(ab);
     if (state.runs[tid] !== runId) return;
 
+    const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
     setProgressBar(tid, true, '背景 Worker 分析中…', 0.22);
-    const analysis = await workerManager.analyzeTrack(tid, audioBuffer, (stage, p) => {
-      if (state.runs[tid] !== runId) return;
-      setProgressBar(tid, true, stage, 0.22 + p * 0.78);
-    });
+    const analysis = await workerManager.analyzeTrack(
+      tid,
+      audioBuffer,
+      (stage, p) => {
+        if (state.runs[tid] !== runId) return;
+        setProgressBar(tid, true, stage, 0.22 + p * 0.78);
+      },
+      { targetTp: effTp }
+    );
     if (state.runs[tid] !== runId) return;
 
     state.tracks[tid] = {
       filename: file.name,
       size: file.size,
       audioBuffer,
-      analysis,
-      overrides: {},
-      lastExport: null
+      analysis
     };
 
     setProgressBar(tid, false);
     rerenderAll();
-    setTrackStatus(tid, '分析完成：可直接 A/B 試聽調音結果或獨立匯出無損 WAV。');
+    if (tid === 'voice') {
+      setTrackStatus(tid, '步驟 1 完成：已鎖定人聲目標與實測頻譜，可點擊波形查核 3 秒原音，或前往步驟 2 上傳 BGM。');
+    } else if (state.tracks.voice?.analysis) {
+      setTrackStatus(tid, '步驟 2 完成：已依步驟 1 人聲基準計算 Track Fader 與雙軌避讓 EQ。');
+    } else {
+      setTrackStatus(tid, 'BGM 單軌估算完成（尚未完成步驟 1 人聲，補齊人聲後將自動重新對齊基準）。');
+    }
   } catch (err) {
     if (state.runs[tid] !== runId) return;
     setProgressBar(tid, false);
@@ -438,102 +452,6 @@ function cancelAnalysis(tid) {
   setTrackStatus(tid, '已取消分析作業。');
 }
 
-// ===== Independent Stem WAV Export Pipeline =====
-function buildExportFilename(originalName, suffix) {
-  const base = String(originalName || 'audio').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_');
-  return `${base}_${suffix}.wav`;
-}
-
-function triggerWavDownload(wavBuffer, filename) {
-  const blob = new Blob([wavBuffer], { type: 'audio/wav' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-async function exportSingleTrack(tid) {
-  const session = state.tracks[tid];
-  const chain = getResolvedChain(tid);
-  if (!session?.audioBuffer || !chain || state.exporting[tid]) return;
-
-  state.exporting[tid] = true;
-  renderTrack(tid);
-  setProgressBar(`export-${tid}`, true, '離線套用 EQ / 壓縮效果鏈…', 0.15);
-
-  try {
-    const rendered = await renderTrackOffline(session.audioBuffer, tid, chain.effectiveSettings);
-    const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
-    const bitDepth = state.settings.exportBitDepth;
-
-    const bgmLevelPlan = tid === 'bgm' ? chain.levelPlan : null;
-    const options = tid === 'voice'
-      ? {
-          targetLufs: chain.effectiveSettings.targetLufs,
-          ceilingDbtp: chain.effectiveSettings.limiter.ceilingDbtp,
-          applyLimiter: chain.effectiveSettings.limiter.enabled,
-          applyLoudnessTrim: chain.effectiveSettings.clipGainDb !== undefined && chain.flags.clipgain,
-          noiseGate: chain.effectiveSettings.denoise.enabled
-            ? {
-                enabled: true,
-                thresholdDb: chain.effectiveSettings.denoise.thresholdDb,
-                reductionDb: clamp(chain.effectiveSettings.denoise.amountPct * 0.15, 2, 12)
-              }
-            : null,
-          bitDepth
-        }
-      : {
-          targetLufs: bgmLevelPlan?.targetLufs ?? null,
-          ceilingDbtp: effTp,
-          applyLimiter: true,
-          applyLoudnessTrim: Boolean(bgmLevelPlan?.applyLoudnessTrim),
-          noiseGate: null,
-          bitDepth
-        };
-
-    const result = await workerManager.finalizeExport(
-      `export-${tid}`,
-      rendered.channels,
-      rendered.sampleRate,
-      options,
-      (stage, p) => setProgressBar(`export-${tid}`, true, stage, 0.25 + p * 0.75)
-    );
-
-    const suffix = tid === 'voice'
-      ? `tuned_${state.settings.platform.targetLufs}LUFS`
-      : bgmLevelPlan && Number.isFinite(bgmLevelPlan.targetLufs)
-      ? `${bgmLevelPlan.modeMeta.suffix}_${bgmLevelPlan.targetLufs}LUFS`
-      : (bgmLevelPlan?.modeMeta?.suffix || 'bgm_keep');
-
-    const outName = buildExportFilename(session.filename, suffix);
-    triggerWavDownload(result.wavBuffer, outName);
-
-    session.lastExport = {
-      filename: outName,
-      bitDepth,
-      targetLufs: options.targetLufs,
-      modeLabel: tid === 'bgm' ? bgmLevelPlan?.modeMeta?.label || '' : '',
-      afterStats: result.afterStats
-    };
-    setProgressBar(`export-${tid}`, false);
-    setTrackStatus(tid, `已完成獨立分軌輸出：${outName}（實測 ${result.afterStats.kwRms.toFixed(1)} LUFS / ${result.afterStats.tpDb.toFixed(1)} dBTP）`);
-  } catch (err) {
-    setProgressBar(`export-${tid}`, false);
-    if (err instanceof AbortError) {
-      setTrackStatus(tid, '已取消匯出作業。');
-    } else {
-      setTrackStatus(tid, `匯出失敗：${err?.message || '未知錯誤'}`, true);
-    }
-  } finally {
-    state.exporting[tid] = false;
-    renderTrack(tid);
-  }
-}
-
 // ===== Tabs & Navigation =====
 function activateTrack(trackId) {
   state.activeTrack = trackId;
@@ -549,17 +467,16 @@ function activateTrack(trackId) {
     p.hidden = !active;
   });
   document.documentElement.style.setProperty('--accent-track', trackId === 'voice' ? 'var(--voice)' : 'var(--bgm)');
-  // Redraw waveform when panel becomes visible so canvas width matches layout
   if (state.tracks[trackId]?.analysis?.waveform) {
     requestAnimationFrame(() => renderTrack(trackId));
   }
 }
 
-// ===== Target Settings & Custom Validation =====
+// ===== Target Settings & Real-Time Recalculation =====
 function updateRangeUI() {
   const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
   $('rDisp').textContent = `${state.settings.platform.targetLufs} LUFS（${state.settings.platform.label}）`;
-  $('mDisp').textContent = `${effTp} dBTP${state.settings.outFmt === 'lossy' ? '（有損壓縮餘裕）' : ''}`;
+  $('mDisp').textContent = `${effTp.toFixed(1)} dBTP${state.settings.outFmt === 'lossy' ? '（有損壓縮餘裕）' : ''}`;
   rerenderAll();
 }
 
@@ -579,7 +496,7 @@ function applyCustomPlatform() {
   error.textContent = valid ? '' : '請輸入目標 LUFS（-60 至 0）與 True Peak（-10 至 0）的有效數值。';
   updateCopyButtonState();
   if (!valid) return false;
-  state.settings.platform = { key: 'custom', label: '自訂', targetLufs: lufs, targetTp: tp };
+  state.settings.platform = { key: 'custom', label: '進階自訂', targetLufs: lufs, targetTp: tp };
   return true;
 }
 
@@ -591,7 +508,7 @@ function clearCustomValidation() {
   error.textContent = '';
 }
 
-// ===== Copy Report =====
+// ===== Copy Handlers (Full Checklist & Per-Effect 1-Click Copy) =====
 function showCopyButtonFeedback(message, title, duration = 1500) {
   const btn = $('copyBtn');
   clearTimeout(copyFeedbackTimer);
@@ -604,17 +521,51 @@ function showCopyButtonFeedback(message, title, duration = 1500) {
   }, duration);
 }
 
+async function writeClipboardText(text) {
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    throw new Error('Clipboard API unavailable');
+  }
+  await navigator.clipboard.writeText(text);
+}
+
 async function copyReport() {
   if (!hasAnyAnalyzedTrack() || !isCustomConfigValid()) return;
   try {
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-      throw new Error('Clipboard API unavailable');
-    }
-    await navigator.clipboard.writeText(formatReportText(state));
-    showCopyButtonFeedback('已複製報告', '完整分析與調音參數報告已複製到剪貼簿');
+    await writeClipboardText(formatReportText(state));
+    showCopyButtonFeedback('已複製清單', '完整 PR Audio Track Mixer 設定清單已複製到剪貼簿');
   } catch {
     showCopyButtonFeedback('複製失敗', '無法存取剪貼簿，請確認瀏覽器權限後重試');
   }
+}
+
+async function copySingleEffect(btn) {
+  const { scope, fx } = btn.dataset;
+  let effectObj = null;
+  let trackLabel = 'Track 1';
+
+  if (scope === 'mix') {
+    const vs = state.tracks.voice?.analysis;
+    const bs = state.tracks.bgm?.analysis;
+    if (!vs || !bs) return;
+    effectObj = buildEssentialSoundDuckPlan(vs, bs, state.settings).effects.find(e => e.id === fx);
+    trackLabel = '選用 Essential Sound';
+  } else {
+    effectObj = getResolvedChain(scope)?.effects?.find(e => e.id === fx);
+    trackLabel = scope === 'voice' ? 'Track 1 人聲' : 'Track 2 BGM';
+  }
+  if (!effectObj) return;
+
+  const idleText = btn.dataset.idleText || btn.textContent;
+  btn.dataset.idleText = idleText;
+  try {
+    await writeClipboardText(formatEffectCopyText(effectObj, trackLabel));
+    btn.textContent = '已複製';
+  } catch {
+    btn.textContent = '複製失敗';
+  }
+  setTimeout(() => {
+    if (document.contains(btn)) btn.textContent = idleText;
+  }, 1500);
 }
 
 // ===== Preview Query States (Preserved for E2E & Smoke Checks) =====
@@ -622,11 +573,25 @@ function applyPreviewState() {
   const preview = new URLSearchParams(window.location.search).get('preview');
   if (!preview) return;
 
+  const winPeaks = new Float32Array(120).fill(-8.0);
+  winPeaks[42] = -1.8; // Exceeds company -3.0 dBTP ceiling
+  winPeaks[43] = -2.1;
+
   const voicePreview = makeTestAnalysis({
     kwRms: -18.2,
-    tpDb: -3.4,
-    lra: 10.2,
-    bands: { presence: 0.04, sibilance: 0.05 }
+    tpDb: -1.8,
+    smpPkDb: -2.0,
+    lra: 12.2,
+    noiseFloor: -63.0,
+    bands: { rumble: 0.08, lowMid: 0.21, presence: 0.02, sibilance: 0.08 },
+    problemTimeline: {
+      windowSec: 0.1,
+      windowPeakDb: winPeaks,
+      sibilanceSegments: [
+        { type: 'sibilance', startSec: 8.5, endSec: 9.1, peakSec: 8.8, score: 0.16, label: '齒音偏重', detail: '5–8kHz 瞬態齒音佔比 16%' }
+      ],
+      noiseSegments: []
+    }
   });
   const bgmPreview = makeTestAnalysis({
     kwRms: -15.6,
@@ -642,7 +607,7 @@ function applyPreviewState() {
     return;
   }
   if (preview === 'loading') {
-    showOverlay('智慧調音分析中，請勿關閉網頁…');
+    showOverlay('音訊診斷分析中，請勿關閉網頁…');
     return;
   }
   if (preview === 'error-voice') {
@@ -659,13 +624,13 @@ function applyPreviewState() {
     $('fb-voice').classList.add('show');
     $('fn-voice').textContent = 'preview-voice.wav';
     $('fm-voice').textContent = '(Preview)';
-    state.tracks.voice = { filename: 'preview-voice.wav', size: 0, audioBuffer: null, analysis: voicePreview, overrides: {}, lastExport: null };
+    state.tracks.voice = { filename: 'preview-voice.wav', size: 0, audioBuffer: null, analysis: voicePreview };
   }
   if (preview === 'bgm' || preview === 'both') {
     $('fb-bgm').classList.add('show');
     $('fn-bgm').textContent = 'preview-bgm.wav';
     $('fm-bgm').textContent = '(Preview)';
-    state.tracks.bgm = { filename: 'preview-bgm.wav', size: 0, audioBuffer: null, analysis: bgmPreview, overrides: {}, lastExport: null };
+    state.tracks.bgm = { filename: 'preview-bgm.wav', size: 0, audioBuffer: null, analysis: bgmPreview };
   }
   rerenderAll();
   activateTrack(preview === 'bgm' ? 'bgm' : 'voice');
@@ -686,82 +651,55 @@ function bindDropZone(tid) {
   fi.addEventListener('change', e => { if (e.target.files[0]) handleFile(tid, e.target.files[0]); });
 }
 
-function bindWaveformSeek(tid) {
+function bindWaveformAndMarkers(tid) {
   const canvas = $('wf-' + tid);
-  if (!canvas) return;
-  const seekAtEvent = e => {
-    const session = state.tracks[tid];
-    if (!session?.audioBuffer) return;
-    const rect = canvas.getBoundingClientRect();
-    const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-    const timeSec = ratio * session.audioBuffer.duration;
-    if (audition.target !== tid) {
-      const cfg = getAuditionConfig(tid);
-      if (cfg) audition.play(cfg, timeSec);
-    } else {
-      audition.seek(timeSec);
-    }
-  };
-  canvas.addEventListener('click', seekAtEvent);
+  if (canvas) {
+    canvas.addEventListener('click', e => {
+      const session = state.tracks[tid];
+      if (!session?.audioBuffer) return;
+      const rect = canvas.getBoundingClientRect();
+      const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+      const timeSec = ratio * session.audioBuffer.duration;
+      player.playSegment(tid, session.audioBuffer, timeSec, 3.0);
+    });
+  }
+
+  const markersEl = $('wf-markers-' + tid);
+  if (markersEl) {
+    markersEl.addEventListener('click', e => {
+      const chip = e.target.closest('.wf-chip');
+      if (!chip) return;
+      const timeSec = Number(chip.dataset.time);
+      if (!Number.isFinite(timeSec)) return;
+      const session = state.tracks[tid];
+      if (session?.audioBuffer) {
+        player.playSegment(tid, session.audioBuffer, timeSec, 3.0);
+      } else if (session?.analysis?.waveform) {
+        // Preview fallback without AudioBuffer: highlight segment visually
+        const dur = session.analysis.dur || 1;
+        const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
+        const resolved = resolveProblemMarkers(session.analysis, effTp);
+        const endSec = clamp(timeSec + 3.0, 0, dur);
+        drawWaveform($('wf-' + tid), session.analysis.waveform, {
+          trackId: tid,
+          progressRatio: timeSec / dur,
+          durationSec: dur,
+          markers: resolved.all,
+          activeSegment: { startSec: timeSec, endSec }
+        });
+        const segEl = $('seg-' + tid);
+        if (segEl) segEl.textContent = `標記 ${formatTime(timeSec)}–${formatTime(endSec)}`;
+      }
+    });
+  }
 }
 
-function bindEffectInteractions() {
-  document.addEventListener('change', e => {
-    const cb = e.target.closest('.fx-enable-cb');
-    if (cb) {
-      const { scope, fx } = cb.dataset;
-      const session = state.tracks[scope];
-      if (!session) return;
-      session.overrides[fx] = { ...(session.overrides[fx] || {}), enabled: cb.checked };
-      rerenderAll();
+function bindDelegatedActions() {
+  document.addEventListener('click', e => {
+    const copyFxBtn = e.target.closest('.btn-copy-fx');
+    if (copyFxBtn) {
+      void copySingleEffect(copyFxBtn);
       return;
-    }
-    const range = e.target.closest('.fx-range');
-    if (range) {
-      const { scope } = range.dataset;
-      if (scope === 'mix') renderMix();
-      else rerenderAll();
-    }
-  });
-
-  document.addEventListener('input', e => {
-    const range = e.target.closest('.fx-range');
-    if (!range) return;
-    const { scope, fx, key } = range.dataset;
-    const val = Number(range.value);
-    if (!Number.isFinite(val)) return;
-
-    if (scope === 'mix') {
-      state.mixOverrides[fx] = {
-        ...(state.mixOverrides[fx] || {}),
-        values: { ...(state.mixOverrides[fx]?.values || {}), [key]: val }
-      };
-      const valEl = range.parentElement?.querySelector('.fx-slider-val');
-      if (valEl) {
-        const vs = state.tracks.voice?.analysis;
-        const bs = state.tracks.bgm?.analysis;
-        const plan = vs && bs ? buildMixPlan(vs, bs, state.settings, state.mixOverrides) : null;
-        const ctrl = plan?.effects?.[0]?.controls?.find(c => c.key === key);
-        valEl.textContent = ctrl ? formatControlValue(ctrl) : range.value;
-      }
-      return;
-    }
-
-    const session = state.tracks[scope];
-    if (!session) return;
-    session.overrides[fx] = {
-      ...(session.overrides[fx] || {}),
-      enabled: true,
-      values: { ...(session.overrides[fx]?.values || {}), [key]: val }
-    };
-    const chain = getResolvedChain(scope);
-    const fxObj = chain?.effects?.find(item => item.id === fx);
-    const ctrl = fxObj?.controls?.find(c => c.key === key);
-    const valEl = range.parentElement?.querySelector('.fx-slider-val');
-    if (valEl) valEl.textContent = ctrl ? formatControlValue(ctrl) : range.value;
-    if (audition.isPlaying && audition.target === scope) {
-      const cfg = getAuditionConfig(scope);
-      if (cfg) audition.refreshLiveParams(cfg);
     }
   });
 
@@ -771,21 +709,39 @@ function bindEffectInteractions() {
       const btn = e.target.closest('button.chain-node.active');
       if (!btn) return;
       const { fx, tr } = btn.dataset;
-      const target = fx === 'duck' ? $('mixSection') : $(`fx-${tr}-${fx}`);
+      const target = $(`fx-${tr}-${fx}`);
       target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
+  });
+}
+
+function bindSpaceShortcut() {
+  document.addEventListener('keydown', e => {
+    if (e.code !== 'Space' && e.key !== ' ') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target;
+    if (target && target.closest('input, textarea, select, button, a, summary, [contenteditable], [role="button"], .drop')) {
+      return;
+    }
+    const activeTid = state.activeTrack;
+    const session = state.tracks[activeTid];
+    if (!session?.audioBuffer) return;
+    e.preventDefault();
+    player.togglePlay(activeTid, session.audioBuffer);
   });
 }
 
 function init() {
   copyButtonIdleHtml = $('copyBtn').innerHTML;
   $('versionBadge').textContent = `v${APP_VERSION} · 更新 ${APP_UPDATED_AT}`;
+  syncTopbarHeightVar();
 
   bindDropZone('voice');
   bindDropZone('bgm');
-  bindWaveformSeek('voice');
-  bindWaveformSeek('bgm');
-  bindEffectInteractions();
+  bindWaveformAndMarkers('voice');
+  bindWaveformAndMarkers('bgm');
+  bindDelegatedActions();
+  bindSpaceShortcut();
 
   document.querySelectorAll('.rl').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -808,11 +764,23 @@ function init() {
     });
   });
 
+  // Step CTA & Guard navigation
+  $('toStep2Btn')?.addEventListener('click', () => {
+    activateTrack('bgm');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  $('goStep1Btn')?.addEventListener('click', () => {
+    activateTrack('voice');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
   // Top nav jump links
   document.querySelectorAll('[data-nav-track]').forEach(btn => {
     btn.addEventListener('click', () => {
       const t = btn.dataset.navTrack;
       if (t === 'mix') {
+        const det = $('essentialSoundDetails');
+        if (det) det.open = true;
         $('mixSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else {
         activateTrack(t);
@@ -821,14 +789,16 @@ function init() {
     });
   });
 
-  // Target & format controls
+  // Target & format controls (100% real-time recalculation)
   $('platformSel').addEventListener('change', e => {
     const key = e.target.value;
-    $('customRow').classList.toggle('show', key === 'custom');
+    const details = $('customDetails');
     if (key === 'custom') {
+      if (details) details.open = true;
       if (!applyCustomPlatform()) return;
     } else {
-      state.settings.platform = PLATFORM_PRESETS[key];
+      if (details) details.open = false;
+      state.settings.platform = PLATFORM_PRESETS[key] || PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY];
       clearCustomValidation();
       updateCopyButtonState();
     }
@@ -842,87 +812,49 @@ function init() {
 
   $('duckTypeSel').addEventListener('change', e => {
     state.settings.duckType = e.target.value;
-    state.mixOverrides = {};
-    rerenderAll();
-  });
-
-  $('bitDepthSel')?.addEventListener('change', e => {
-    state.settings.exportBitDepth = Number(e.target.value) === 16 ? 16 : 24;
-  });
-
-  $('mixAlignSel')?.addEventListener('change', e => {
-    state.settings.mixAlignMode = e.target.value === 'raw' ? 'raw' : 'target';
-    state.mixOverrides = {};
-    rerenderAll();
-  });
-
-  $('bgmLevelModeSel')?.addEventListener('change', e => {
-    const val = e.target.value;
-    state.settings.bgmLevelMode = BGM_LEVEL_MODES[val] ? val : 'keep';
-    state.mixOverrides = {};
-    rerenderAll();
+    updateRangeUI();
   });
 
   ['cLufs', 'cTp'].forEach(id => $(id).addEventListener('input', () => {
-    if ($('platformSel').value !== 'custom' || !applyCustomPlatform()) return;
+    if ($('platformSel').value !== 'custom') {
+      $('platformSel').value = 'custom';
+    }
+    if (!applyCustomPlatform()) return;
     updateRangeUI();
   }));
 
-  // Play / A/B Toggle / Export / Reset / Cancel buttons
+  // Raw Inspection Player controls
   ['voice', 'bgm'].forEach(scope => {
     $('play-' + scope)?.addEventListener('click', () => {
-      if (audition.isPlaying && audition.target === scope) {
-        audition.stop(false);
-        updateTransportUI(scope, audition.offsetSec, audition.durationSec, false);
-        return;
-      }
-      const cfg = getAuditionConfig(scope);
-      if (cfg) audition.play(cfg);
+      const buf = state.tracks[scope]?.audioBuffer;
+      if (buf) player.togglePlay(scope, buf);
     });
-  });
-
-  document.querySelectorAll('.ab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      audition.setMode(btn.dataset.mode);
-      syncAllModeButtons();
+    $('loop-' + scope)?.addEventListener('click', () => {
+      player.setLoop(!player.loopSegment);
+      syncLoopButtons();
     });
-  });
-
-  $('export-voice')?.addEventListener('click', () => void exportSingleTrack('voice'));
-  $('export-bgm')?.addEventListener('click', () => void exportSingleTrack('bgm'));
-
-  $('reset-voice')?.addEventListener('click', () => {
-    if (state.tracks.voice) {
-      state.tracks.voice.overrides = {};
-      rerenderAll();
-    }
-  });
-  $('reset-bgm')?.addEventListener('click', () => {
-    if (state.tracks.bgm) {
-      state.tracks.bgm.overrides = {};
-      rerenderAll();
-    }
-  });
-  $('reset-mix')?.addEventListener('click', () => {
-    state.mixOverrides = {};
-    renderMix();
   });
 
   $('cancel-voice')?.addEventListener('click', () => cancelAnalysis('voice'));
   $('cancel-bgm')?.addEventListener('click', () => cancelAnalysis('bgm'));
-  $('cancel-export-voice')?.addEventListener('click', () => workerManager.cancel('export-voice'));
-  $('cancel-export-bgm')?.addEventListener('click', () => workerManager.cancel('export-bgm'));
 
   $('copyBtn').addEventListener('click', () => void copyReport());
 
-  // Responsive waveform redraw
+  // Responsive waveform redraw & sticky topbar height sync
   window.addEventListener('resize', () => {
+    syncTopbarHeightVar();
     ['voice', 'bgm'].forEach(tid => {
-      if (state.tracks[tid]?.analysis?.waveform) {
-        drawWaveform($('wf-' + tid), state.tracks[tid].analysis.waveform, {
+      const session = state.tracks[tid];
+      if (session?.analysis?.waveform) {
+        const effTp = getEffectiveTp(state.settings.platform, state.settings.outFmt);
+        const resolved = resolveProblemMarkers(session.analysis, effTp);
+        const seg = player.target === tid ? player.getSegment() : null;
+        drawWaveform($('wf-' + tid), session.analysis.waveform, {
           trackId: tid,
-          progressRatio: audition.target === tid ? audition.getCurrentTime() / Math.max(state.tracks[tid].analysis.dur, 0.01) : 0,
-          mode: audition.mode
+          progressRatio: player.target === tid ? player.getCurrentTime() / Math.max(session.analysis.dur, 0.01) : 0,
+          durationSec: session.analysis.dur,
+          markers: resolved.all,
+          activeSegment: seg && seg.active ? seg : null
         });
       }
     });
@@ -931,7 +863,7 @@ function init() {
   // Initial state
   renderChain($('chain-voice'), {}, 'voice');
   renderChain($('chain-bgm'), {}, 'bgm');
-  syncAllModeButtons();
+  syncLoopButtons();
   updateRangeUI();
   applyPreviewState();
   updateCopyButtonState();
@@ -945,5 +877,7 @@ window.__AudioTuningApp = {
   updatedAt: APP_UPDATED_AT,
   getState: () => state,
   buildReportData: () => buildReportData(state),
-  formatReportText: () => formatReportText(state)
+  formatReportText: () => formatReportText(state),
+  formatEffectCopyText,
+  getPlayer: () => player
 };

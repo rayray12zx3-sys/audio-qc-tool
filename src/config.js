@@ -1,5 +1,5 @@
-export const APP_VERSION = '0.4.0';
-export const APP_UPDATED_AT = '2026-12-01';
+export const APP_VERSION = '0.5.0';
+export const APP_UPDATED_AT = '2026-12-17';
 
 export const ANALYSIS_LIMITS = {
   maxBytes: 128 * 1024 * 1024,
@@ -48,26 +48,20 @@ export const THRESHOLDS = {
   autoGateNoiseFloorDbfs: -40
 };
 
+export const DEFAULT_PLATFORM_KEY = 'company_loud';
+
 export const PLATFORM_PRESETS = {
-  youtube:   { key: 'youtube',   label: 'Online / Streaming',        targetLufs: -14, targetTp: -1.0 },
-  podcast:   { key: 'podcast',   label: 'Spoken / Podcast',          targetLufs: -16, targetTp: -1.0 },
-  social:    { key: 'social',    label: 'Short-form',                targetLufs: -11, targetTp: -1.0 },
-  broadcast: { key: 'broadcast', label: 'Broadcast-style reference', targetLufs: -23, targetTp: -2.0 },
-  custom:    { key: 'custom',    label: '自訂',                       targetLufs: -16, targetTp: -1.0 }
+  company_loud:    { key: 'company_loud',    label: '公司影片標準・響亮版', targetLufs: -14, targetTp: -3.0 },
+  company_natural: { key: 'company_natural', label: '公司影片標準・自然版', targetLufs: -16, targetTp: -3.0 },
+  youtube:         { key: 'youtube',         label: 'Online / Streaming',   targetLufs: -14, targetTp: -1.0 },
+  podcast:         { key: 'podcast',         label: 'Spoken / Podcast',     targetLufs: -16, targetTp: -1.0 },
+  custom:          { key: 'custom',          label: '進階自訂',              targetLufs: -16, targetTp: -3.0 }
 };
 
 export const DUCK_MATRIX = {
-  vlog:    { key: 'vlog',    label: 'Vlog / 輕鬆內容', attMin: -20, attMax: -15, atkMin: 10, atkMax: 30, relMin: 250, relMax: 400 },
-  podcast: { key: 'podcast', label: 'Podcast / 訪談',  attMin: -18, attMax: -14, atkMin: 20, atkMax: 50, relMin: 400, relMax: 600 }
+  vlog:    { key: 'vlog',    label: 'Vlog / 一般企業片',     attMin: -20, attMax: -15, atkMin: 10, atkMax: 30, relMin: 250, relMax: 400 },
+  podcast: { key: 'podcast', label: '長片 / 訪談 / Podcast', attMin: -18, attMax: -14, atkMin: 20, atkMax: 50, relMin: 400, relMax: 600 }
 };
-
-export const BGM_LEVEL_MODES = {
-  keep:      { key: 'keep',      label: '保留原曲響度',         short: '保留原曲',   suffix: 'bgm_keep' },
-  reference: { key: 'reference', label: '對齊無對白基準',       short: '無對白基準', suffix: 'bgm_ref' },
-  bed:       { key: 'bed',       label: '直接輸出對白墊底電平', short: '對白墊底',   suffix: 'bgm_bed' }
-};
-
-export const EXPORT_BIT_DEPTHS = [24, 16];
 
 // ISO 266 1/3 Octave center frequencies (30 bands)
 export const T3 = [
@@ -87,22 +81,20 @@ export const DISPLAY_BANDS = [
   { label: '嘶聲 12.5kHz', index: 28, color: '#ef4444' }
 ];
 
-// Canonical effect chain order — shared by top chain flow, audio graph, cards, and text report.
+// Canonical Premiere Pro Audio Track Mixer order — shared by chain flow, cards, and text checklist.
 export const VOICE_CHAIN_ORDER = [
-  { id: 'clipgain', label: 'Clip Gain' },
-  { id: 'denoise',  label: 'DeNoise' },
-  { id: 'deesser',  label: 'DeEsser' },
-  { id: 'dynamics', label: 'Dynamics' },
-  { id: 'eq',       label: 'EQ' },
-  { id: 'limiter',  label: 'Limiter' }
+  { id: 'audiogain', slot: '前置',   label: 'Audio Gain' },
+  { id: 'denoise',   slot: 'Slot 1', label: 'DeNoise' },
+  { id: 'deesser',   slot: 'Slot 2', label: 'DeEsser' },
+  { id: 'dynamics',  slot: 'Slot 3', label: 'Dynamics' },
+  { id: 'eq',        slot: 'Slot 4', label: 'Parametric EQ' },
+  { id: 'limiter',   slot: 'Slot 5', label: 'Hard Limiter' }
 ];
 
 export const BGM_CHAIN_ORDER = [
-  { id: 'hp',        label: 'HP Filter' },
-  { id: 'maskeq',    label: 'Masking EQ' },
-  { id: 'stereoexp', label: 'Stereo Exp' },
-  { id: 'bgmdyn',    label: 'Dynamics' },
-  { id: 'duck',      label: 'Ducking' }
+  { id: 'fader',  slot: 'Track Fader', label: 'Track Fader' },
+  { id: 'bgmeq',  slot: 'Slot 1',      label: 'Parametric EQ' },
+  { id: 'bgmdyn', slot: 'Slot 2',      label: 'Dynamics' }
 ];
 
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));

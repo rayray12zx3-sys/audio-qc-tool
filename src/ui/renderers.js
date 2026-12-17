@@ -1,6 +1,8 @@
 import {
   BGM_CHAIN_ORDER,
+  DEFAULT_PLATFORM_KEY,
   DISPLAY_BANDS,
+  PLATFORM_PRESETS,
   THRESHOLDS,
   VOICE_CHAIN_ORDER,
   clamp
@@ -42,9 +44,10 @@ export function renderChain(container, flags, trackId) {
   const order = trackId === 'voice' ? VOICE_CHAIN_ORDER : BGM_CHAIN_ORDER;
   container.innerHTML = order.map((node, idx) => {
     const active = Boolean(flags && flags[node.id]);
+    const labelHtml = `<span class="chain-slot">${escapeHtml(node.slot)}</span><span>${escapeHtml(node.label)}</span>`;
     const item = active
-      ? `<button type="button" class="chain-node active" data-fx="${node.id}" data-tr="${trackId}">${escapeHtml(node.label)}</button>`
-      : `<span class="chain-node" aria-disabled="true">${escapeHtml(node.label)}</span>`;
+      ? `<button type="button" class="chain-node active" data-fx="${escapeHtml(node.id)}" data-tr="${escapeHtml(trackId)}">${labelHtml}</button>`
+      : `<span class="chain-node" aria-disabled="true">${labelHtml}</span>`;
     return item + (idx < order.length - 1 ? '<span class="chain-arr" aria-hidden="true">→</span>' : '');
   }).join('');
 }
@@ -62,7 +65,7 @@ export function renderTrackSummary(container, report) {
       <div class="summary-meta">
         <span>主要診斷：${escapeHtml(report.issues.slice(0, 3).join('、') || '未發現明顯問題')}</span>
         <span class="sep" aria-hidden="true">·</span>
-        <span>處理順序：${escapeHtml(report.priority)}</span>
+        <span>PR 軌道順序：${escapeHtml(report.priority)}</span>
       </div>
       ${report.channelCaveat ? `<div class="summary-caveat">注意：${escapeHtml(report.channelCaveat)}</div>` : ''}
     </div>
@@ -76,52 +79,9 @@ export function renderTrackSummary(container, report) {
     </div>`;
 }
 
-export function renderExportVerification(container, beforeAnalysis, lastExport, targetLufs, effTp) {
-  if (!container) return;
-  if (!lastExport || !lastExport.afterStats) {
-    container.hidden = true;
-    container.innerHTML = '';
-    return;
-  }
-  const af = lastExport.afterStats;
-  const hasTarget = Number.isFinite(targetLufs);
-  const lufsDiff = hasTarget ? Math.abs(af.kwRms - targetLufs) : 0;
-  const peakOk = af.tpDb <= effTp + 0.05;
-  const modeMeta = lastExport.modeLabel
-    ? `<span class="sep" aria-hidden="true">·</span><span>${escapeHtml(lastExport.modeLabel)}</span>`
-    : '';
-  container.hidden = false;
-  container.innerHTML = `
-    <div class="verify-head">
-      <span class="status-text ${peakOk ? 'sev-good' : 'sev-warn'}">已獨立輸出並完成實測驗證</span>
-      <span class="sep" aria-hidden="true">·</span>
-      <span class="verify-file">${escapeHtml(lastExport.filename)}</span>
-      <span class="sep" aria-hidden="true">·</span>
-      <span>${escapeHtml(String(lastExport.bitDepth || 24))}-bit PCM WAV</span>
-      ${modeMeta}
-    </div>
-    <div class="verify-grid">
-      <div class="verify-item">
-        <div class="summary-k">響度變化（前 → 後）</div>
-        <div class="summary-v">${beforeAnalysis ? `${beforeAnalysis.kwRms.toFixed(1)} → ` : ''}${af.kwRms.toFixed(1)} LUFS</div>
-        <div class="mn">${hasTarget ? (lufsDiff <= 1.2 ? `貼近目標 ${targetLufs.toFixed(1)} LUFS` : `與目標差 ${lufsDiff.toFixed(1)} LU`) : '保留原曲動態（未強制對齊 LUFS）'}</div>
-      </div>
-      <div class="verify-item">
-        <div class="summary-k">Estimated True Peak（前 → 後）</div>
-        <div class="summary-v">${beforeAnalysis ? `${beforeAnalysis.tpDb.toFixed(1)} → ` : ''}${af.tpDb.toFixed(1)} dBTP</div>
-        <div class="mn">${peakOk ? `安全符合 ≤ ${effTp} dBTP` : `略高於 ${effTp} dBTP，請複核`}</div>
-      </div>
-      <div class="verify-item">
-        <div class="summary-k">輸出 Sample Peak / PLR</div>
-        <div class="summary-v">${af.smpPkDb.toFixed(1)} dBFS / ${af.peakToLoudness.toFixed(1)} dB</div>
-        <div class="mn">接近滿刻度樣本 ${af.nearPeakCount}</div>
-      </div>
-    </div>`;
-}
-
 export function renderMetrics(container, a, settings) {
   if (!container) return;
-  const platform = settings.platform;
+  const platform = settings.platform || PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY];
   const effTp = getEffectiveTp(platform, settings.outFmt);
   const monoSafe = monoDerivedReliable(a);
   const noiseReliable = a.noiseFloorReliable !== false;
@@ -131,11 +91,11 @@ export function renderMetrics(container, a, settings) {
     metricCell('取樣率 / 聲道', `${a.sr} Hz / ${a.ch}ch`, `時長 ${a.dur.toFixed(1)} 秒`),
     metricCell('Estimated Integrated Loudness', `${a.kwRms.toFixed(1)} LUFS`, kwNote(a.kwRms, platform), kwFlag(a.kwRms, platform.targetLufs)),
     metricCell('Sample Peak', `${a.smpPkDb.toFixed(1)} dBFS`, `接近滿刻度樣本 ${a.nearPeakCount}`, pf),
-    metricCell('Estimated True Peak (4x)', `${a.tpDb.toFixed(1)} dBTP`, a.tpDb > effTp ? `超過上限 ${effTp} dBTP` : `符合上限 ${effTp} dBTP`, pf),
+    metricCell('Estimated True Peak (4x)', `${a.tpDb.toFixed(1)} dBTP`, a.tpDb > effTp ? `超過上限 ${effTp.toFixed(1)} dBTP` : `符合上限 ${effTp.toFixed(1)} dBTP`, pf),
     metricCell(
       'Estimated Noise Floor',
       `${a.noiseFloor.toFixed(1)} dBFS`,
-      !monoSafe ? '負相關低信心，停用降噪建議' : !noiseReliable ? '缺純靜音段，低信心（已避過度降噪）' : `基準 ${THRESHOLDS.noiseBaseDbfs} dBFS`,
+      !monoSafe ? '負相關低信心，略過降噪' : !noiseReliable ? '缺純靜音段，低信心（已避過度降噪）' : `基準 ${THRESHOLDS.noiseBaseDbfs} dBFS`,
       (!monoSafe || !noiseReliable) ? 'fw' : (a.noiseFloor > THRESHOLDS.noiseBaseDbfs ? 'fw' : 'fg')
     ),
     metricCell(
@@ -159,7 +119,7 @@ export function renderMetrics(container, a, settings) {
     metricCell(
       'DC Offset',
       a.dcOffset.toFixed(4),
-      Math.abs(a.dcOffset) > THRESHOLDS.dcOffsetLight ? '匯出時自動校正' : '正常',
+      Math.abs(a.dcOffset) > THRESHOLDS.dcOffsetLight ? '建議於 AU 校正或以 HP 濾除' : '正常',
       Math.abs(a.dcOffset) > THRESHOLDS.dcOffsetLight ? 'fw' : 'fg'
     ),
     metricCell(
@@ -234,29 +194,18 @@ export function renderDiags(container, diags) {
 export function renderFxList(container, effects, scope) {
   if (!container) return;
   container.innerHTML = effects.map(f => {
-    const statusCls = f.enabled ? 'sev-good' : 'sev-muted';
-    const controlsHtml = (f.controls && f.controls.length > 0)
-      ? `<div class="fx-controls">
-          ${f.controls.map(ctrl => `
-            <label class="fx-slider-row">
-              <span class="fx-slider-lbl">${escapeHtml(ctrl.label)}</span>
-              <input
-                type="range"
-                class="fx-range"
-                data-scope="${escapeHtml(scope)}"
-                data-fx="${escapeHtml(f.id)}"
-                data-key="${escapeHtml(ctrl.key)}"
-                min="${ctrl.min}"
-                max="${ctrl.max}"
-                step="${ctrl.step}"
-                value="${ctrl.value}"
-                ${!f.enabled && scope !== 'mix' ? 'disabled' : ''}
-              >
-              <span class="fx-slider-val">${escapeHtml(formatControlValue(ctrl))}</span>
-            </label>
-          `).join('')}
-        </div>`
-      : '';
+    if (!f.enabled) {
+      return `
+        <article class="fxcard fxcard-skipped" id="fx-${escapeHtml(scope)}-${escapeHtml(f.id)}">
+          <div class="fx-skip-row">
+            <span class="fx-slot-tag muted">${escapeHtml(f.slot || '')}</span>
+            <span class="fx-skip-name">${escapeHtml(f.name)}</span>
+            <span class="status-text sev-muted">${escapeHtml(f.status)}</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span class="fx-skip-reason">${escapeHtml(f.skipReason || f.why)}</span>
+          </div>
+        </article>`;
+    }
 
     const rows = (f.params || []).map(p => `
       <tr>
@@ -266,97 +215,78 @@ export function renderFxList(container, effects, scope) {
       </tr>
     `).join('');
 
-    const toggleHtml = scope !== 'mix'
-      ? `<label class="fx-toggle">
-          <input type="checkbox" class="fx-enable-cb" data-scope="${escapeHtml(scope)}" data-fx="${escapeHtml(f.id)}" ${f.enabled ? 'checked' : ''}>
-          <span>${f.enabled ? '已啟用' : '已略過'}</span>
-        </label>`
+    const stepsHtml = (f.steps && f.steps.length)
+      ? `<ol class="steps">${f.steps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ol>`
       : '';
 
     return `
-      <article class="fxcard ${f.enabled ? '' : 'disabled'}" id="fx-${escapeHtml(scope)}-${escapeHtml(f.id)}">
+      <article class="fxcard" id="fx-${escapeHtml(scope)}-${escapeHtml(f.id)}">
         <div class="fxhead">
           <div class="fxtitle-group">
-            ${f.stepLabel ? `<div class="fxstep">${escapeHtml(f.stepLabel)}</div>` : ''}
-            <div class="fxname">${escapeHtml(f.name)}</div>
-            <div class="fxwhy">${escapeHtml(f.why)}</div>
+            <div class="fx-title-line">
+              ${f.slot ? `<span class="fx-slot-tag">${escapeHtml(f.slot)}</span>` : ''}
+              <span class="fxname">${escapeHtml(f.name)}</span>
+            </div>
+            <div class="fxwhy"><strong>原因：</strong>${escapeHtml(f.why)}</div>
           </div>
           <div class="fxhead-right">
             <span class="fxmeta-inline">
-              <span class="status-text ${statusCls}">${escapeHtml(f.status)}</span>
+              <span class="status-text sev-good">${escapeHtml(f.status)}</span>
               <span class="sep" aria-hidden="true">·</span>
               <span>信心 ${escapeHtml(f.confidence)}</span>
             </span>
-            ${toggleHtml}
+            <button type="button" class="btn-ghost-sm btn-copy-fx" data-scope="${escapeHtml(scope)}" data-fx="${escapeHtml(f.id)}">複製此效果</button>
           </div>
         </div>
         <div class="fxbody">
-          ${controlsHtml}
-          <details class="fx-details" ${f.enabled ? 'open' : ''}>
-            <summary>PR / AU 參數對照表與操作步驟</summary>
-            <table class="p">
-              <thead><tr><th>參數項目</th><th>建議值</th><th>說明</th></tr></thead>
-              <tbody>${rows}</tbody>
-            </table>
-            ${f.note ? `<div class="fxnote">${escapeHtml(f.note)}</div>` : ''}
-            <ol class="steps">${(f.steps || []).map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-          </details>
+          <table class="p">
+            <thead><tr><th>PR 參數項目</th><th>建議設定值</th><th>調整原因（為什麼是這個數值）</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+          ${stepsHtml}
         </div>
       </article>`;
   }).join('');
 }
 
-export function formatControlValue(ctrl) {
-  const v = Number(ctrl.value);
-  const formatted = Number.isInteger(ctrl.step) ? String(Math.round(v)) : v.toFixed(1);
-  if (ctrl.unit === 'dB' && v > 0) return `+${formatted} dB`;
-  if (ctrl.unit === ':1') return `${formatted}:1`;
-  if (ctrl.unit === 'Q') return `Q ${formatted}`;
-  return `${formatted} ${ctrl.unit}`.trim();
-}
-
-export function renderMixSection(elements, va, ba, mixPlan) {
+export function renderEssentialSoundSection(elements, va, ba, duckPlan) {
   const pb = db => clamp(((db + 60) / 60) * 100, 0, 100);
   elements.mixBars.innerHTML = `
     <div class="mbr">
-      <div class="mbl">${mixPlan.alignMode === 'target' ? '人聲調音目標' : '人聲原始響度'}</div>
-      <div class="mbt"><div class="mbf" style="width:${pb(mixPlan.voiceRefLufs)}%;background:var(--voice);"></div></div>
-      <div class="mbv">${mixPlan.voiceRefLufs.toFixed(1)} LUFS</div>
+      <div class="mbl">步驟 1 人聲目標</div>
+      <div class="mbt"><div class="mbf" style="width:${pb(duckPlan.voiceRefLufs)}%;background:var(--voice);"></div></div>
+      <div class="mbv">${duckPlan.voiceRefLufs.toFixed(1)} LUFS</div>
     </div>
     <div class="mbr">
-      <div class="mbl">BGM 匯出檔（${escapeHtml(mixPlan.bgmModeMeta.short)}）</div>
-      <div class="mbt"><div class="mbf" style="width:${pb(mixPlan.exportedBgmLufs)}%;background:var(--bgm);"></div></div>
-      <div class="mbv">${mixPlan.exportedBgmLufs.toFixed(1)} LUFS</div>
+      <div class="mbl">BGM 原曲實測</div>
+      <div class="mbt"><div class="mbf" style="width:${pb(ba.kwRms)}%;background:var(--bgm);"></div></div>
+      <div class="mbv">${ba.kwRms.toFixed(1)} LUFS</div>
     </div>
     <div class="mbr">
-      <div class="mbl">時間軸無對白基準</div>
-      <div class="mbt"><div class="mbf" style="width:${pb(mixPlan.targetBgmNoSpeech)}%;background:var(--accent);"></div></div>
-      <div class="mbv">${mixPlan.targetBgmNoSpeech.toFixed(1)} LUFS</div>
+      <div class="mbl">無對白基準（選用）</div>
+      <div class="mbt"><div class="mbf" style="width:${pb(duckPlan.targetBgmNoSpeech)}%;background:var(--accent);"></div></div>
+      <div class="mbv">${duckPlan.targetBgmNoSpeech.toFixed(1)} LUFS</div>
     </div>
     <div class="mbr">
-      <div class="mbl">時間軸對白避讓後</div>
-      <div class="mbt"><div class="mbf" style="width:${pb(mixPlan.duckedBgmLufs)}%;background:var(--warn);"></div></div>
-      <div class="mbv">${mixPlan.duckedBgmLufs.toFixed(1)} LUFS</div>
+      <div class="mbl">Ducking 避讓後</div>
+      <div class="mbt"><div class="mbf" style="width:${pb(duckPlan.duckedBgmLufs)}%;background:var(--warn);"></div></div>
+      <div class="mbv">${duckPlan.duckedBgmLufs.toFixed(1)} LUFS</div>
     </div>`;
 
-  const crossNote = mixPlan.crossTrack && (mixPlan.crossTrack.hasLowMidClash || mixPlan.crossTrack.hasVocalCoreClash)
-    ? `<div class="mix-subnote">雙軌頻譜比對：偵測到 BGM 與人聲在 ${[
-        mixPlan.crossTrack.hasLowMidClash ? `${mixPlan.crossTrack.lowMidPeakFc}Hz` : null,
-        mixPlan.crossTrack.hasVocalCoreClash ? `${mixPlan.crossTrack.vocalCorePeakFc}Hz` : null
-      ].filter(Boolean).join('、')} 明顯重疊，已連續計算避讓深度與 Q 值並套用至 BGM 獨立輸出。</div>`
+  const crossNote = duckPlan.crossTrack && (duckPlan.crossTrack.hasLowMidClash || duckPlan.crossTrack.hasVocalCoreClash)
+    ? `<div class="mix-subnote">雙軌頻譜提醒：BGM 與人聲在 ${[
+        duckPlan.crossTrack.hasLowMidClash ? `${duckPlan.crossTrack.lowMidPeakFc}Hz` : null,
+        duckPlan.crossTrack.hasVocalCoreClash ? `${duckPlan.crossTrack.vocalCorePeakFc}Hz` : null
+      ].filter(Boolean).join('、')} 能量重疊，建議優先保留 Track 2 Slot 1 Parametric EQ 避讓。</div>`
     : '';
 
-  const stepSummary = mixPlan.bgmLevelMode === 'bed'
-    ? `獨立輸出的 BGM WAV 已預先壓低至 <b>${mixPlan.exportedBgmLufs.toFixed(1)} LUFS</b>（對白墊底電平）；匯入 PR / AU 時間軸後可直接維持 <b>0.0 dB</b>、免再開 Ducking 避免重複衰減。`
-    : mixPlan.bgmLevelMode === 'reference'
-    ? `步驟一：BGM 匯出檔已對齊 <b>${mixPlan.exportedBgmLufs.toFixed(1)} LUFS</b>，進 PR / AU 維持 <b>0.0 dB</b>。<br>步驟二：對白段設定 Essential Sound Duck <b>${mixPlan.duckAmountDb} dB</b> 至約 <b>${mixPlan.duckedBgmLufs.toFixed(1)} LUFS</b>（Attack ${mixPlan.attackMs} ms / Release ${mixPlan.releaseMs} ms）。`
-    : `步驟一：BGM 匯出檔保留原曲 <b>${ba.kwRms.toFixed(1)} LUFS</b>，進 PR / AU 先設 Track/Clip Gain <b>${mixPlan.bgmBaseGainDb >= 0 ? '+' : ''}${mixPlan.bgmBaseGainDb.toFixed(1)} dB</b> 對齊 <b>${mixPlan.targetBgmNoSpeech.toFixed(1)} LUFS</b>。<br>步驟二：對白段設定 Essential Sound Duck <b>${mixPlan.duckAmountDb} dB</b> 至約 <b>${mixPlan.duckedBgmLufs.toFixed(1)} LUFS</b>（Attack ${mixPlan.attackMs} ms / Release ${mixPlan.releaseMs} ms）。`;
-
   elements.mixNote.innerHTML = `<div class="mixnote">
-    人聲參考 <b>${mixPlan.voiceRefLufs.toFixed(1)} LUFS</b> · BGM 輸出模式：<b>${escapeHtml(mixPlan.bgmModeMeta.label)}</b> · 內容類型：<b>${escapeHtml(mixPlan.dm.label)}</b><br>
-    ${stepSummary}
+    步驟 1 人聲目標 <b>${duckPlan.voiceRefLufs.toFixed(1)} LUFS</b> · BGM 原曲 <b>${ba.kwRms.toFixed(1)} LUFS</b> · 類型 <b>${escapeHtml(duckPlan.dm.label)}</b><br>
+    若改用 Essential Sound 自動閃避，請先把 Track 2 Fader 歸回 <b>0.0 dB</b>，再將 BGM Clip Gain 設為 <b>${duckPlan.bgmBaseGainDb >= 0 ? '+' : ''}${duckPlan.bgmBaseGainDb.toFixed(1)} dB</b> 並套用 Duck Amount <b>${duckPlan.duckAmountDb} dB</b>。
     ${crossNote}
   </div>`;
 
-  renderFxList(elements.mixFxList, mixPlan.effects, 'mix');
+  renderFxList(elements.mixFxList, duckPlan.effects, 'mix');
 }
+
+export const renderMixSection = renderEssentialSoundSection;

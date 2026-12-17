@@ -1,4 +1,4 @@
-import { ANALYSIS_LIMITS, T3, THRESHOLDS, clamp, toDb } from '../config.js';
+import { ANALYSIS_LIMITS, PLATFORM_PRESETS, T3, THRESHOLDS, clamp, round1, toDb } from '../config.js';
 
 const NEAR_FULL_SCALE_AMP = THRESHOLDS.nearFullScaleAmp;
 const LUFS_OFFSET = -0.691;
@@ -34,6 +34,7 @@ for (let k = 0; k < FFT_SIZE / 2; k++) {
 
 const avg = arr => (arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0);
 const pctile = (sorted, p) => sorted[Math.max(0, Math.min(sorted.length - 1, Math.floor(sorted.length * p)))];
+const round2 = v => Math.round(v * 100) / 100;
 
 // Two-stage BS.1770 K-weighting biquad coefficients for arbitrary sample rates
 export function kwCoeffs(sr) {
@@ -201,6 +202,63 @@ export function truePeak(channel) {
   return toDb(mx);
 }
 
+/**
+ * Compute per-100ms window peak dB across all channels (including pruned 4x Catmull-Rom ISP checks
+ * when sample magnitude >= 0.5), enabling dynamic peak-exceedance marker detection at any target ceiling.
+ */
+export function computeWindowPeakDb(channels, sr) {
+  const len = channels[0]?.length || 0;
+  const chCount = channels.length;
+  if (!len || !chCount || !sr) return new Float32Array(0);
+
+  const winSamples = Math.max(1, Math.round(sr * 0.1));
+  const numWindows = Math.ceil(len / winSamples);
+  const out = new Float32Array(numWindows);
+  const pruneFactor = 0.75;
+
+  for (let w = 0; w < numWindows; w++) {
+    const s0 = w * winSamples;
+    const s1 = Math.min(len, s0 + winSamples);
+    let winMax = 0;
+    for (let c = 0; c < chCount; c++) {
+      const ch = channels[c];
+      for (let i = s0; i < s1; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > winMax) winMax = a;
+      }
+    }
+    if (winMax >= 0.45 && s1 - s0 >= 2) {
+      let threshold = winMax * pruneFactor;
+      const ispEnd = Math.min(s1, len - 1);
+      for (let c = 0; c < chCount; c++) {
+        const ch = channels[c];
+        for (let i = s0; i < ispEnd; i++) {
+          const p0 = ch[i > 0 ? i - 1 : i];
+          const p1 = ch[i];
+          const p2 = ch[i + 1];
+          const p3 = ch[i + 2 < len ? i + 2 : i + 1];
+          const localMax = Math.max(Math.abs(p0), Math.abs(p1), Math.abs(p2), Math.abs(p3));
+          if (localMax <= threshold) continue;
+          const a0 = 2 * p1;
+          const a1 = -p0 + p2;
+          const a2 = 2 * p0 - 5 * p1 + 4 * p2 - p3;
+          const a3 = -p0 + 3 * p1 - 3 * p2 + p3;
+          const v1 = Math.abs(0.5 * (a0 + a1 * 0.25 + a2 * 0.0625 + a3 * 0.015625));
+          const v2 = Math.abs(0.5 * (a0 + a1 * 0.5 + a2 * 0.25 + a3 * 0.125));
+          const v3 = Math.abs(0.5 * (a0 + a1 * 0.75 + a2 * 0.5625 + a3 * 0.421875));
+          const cand = Math.max(v1, v2, v3);
+          if (cand > winMax) {
+            winMax = cand;
+            threshold = winMax * pruneFactor;
+          }
+        }
+      }
+    }
+    out[w] = toDb(winMax);
+  }
+  return out;
+}
+
 export function downmixToMono(channels, len) {
   const mono = new Float32Array(len);
   const ch = channels.length;
@@ -253,7 +311,8 @@ export function stftSpectrum(mono, sr) {
       ratio: Array.from({ length: T3.length }, () => 0),
       energy: Array.from({ length: T3.length }, () => 0),
       pSib: -96,
-      sfm8k: 1
+      sfm8k: 1,
+      sibilanceFrames: []
     };
   }
 
@@ -265,20 +324,42 @@ export function stftSpectrum(mono, sr) {
   const re = new Float64Array(FFT_SIZE);
   const im = new Float64Array(FFT_SIZE);
 
-  let cnt = 0;
-  for (let fr = 0; fr < totalFr; fr += step) {
-    const s = fr * STFT_HOP;
-    if (s + FFT_SIZE > mono.length) break;
+  const bHz = sr / FFT_SIZE;
+  const sibLo = Math.floor(5000 / bHz);
+  const sibHi = Math.min(half - 1, Math.ceil(8000 / bHz));
+  const broadLo = Math.max(1, Math.floor(80 / bHz));
+  const broadHi = Math.min(half - 1, Math.ceil(16000 / bHz));
+  const sibilanceFrames = [];
+
+  const processFrame = s => {
     for (let i = 0; i < FFT_SIZE; i++) {
       re[i] = mono[s + i] * HANN_WINDOW[i];
       im[i] = 0;
     }
     fft2048(re, im);
+    let sibPow = 0;
+    let broadPow = 0;
     for (let k = 0; k < half; k++) {
       const pow = re[k] * re[k] + im[k] * im[k];
       ap[k] += pow;
       if (pow > sibPeak[k]) sibPeak[k] = pow;
+      if (k >= sibLo && k <= sibHi) sibPow += pow;
+      if (k >= broadLo && k <= broadHi) broadPow += pow;
     }
+    const sibRatio = broadPow > 1e-24 ? sibPow / broadPow : 0;
+    const frameDb = 10 * Math.log10(Math.max(broadPow / HANN_NORM_DENOM, 1e-24));
+    sibilanceFrames.push({
+      tSec: (s + FFT_SIZE * 0.5) / sr,
+      sibRatio,
+      frameDb
+    });
+  };
+
+  let cnt = 0;
+  for (let fr = 0; fr < totalFr; fr += step) {
+    const s = fr * STFT_HOP;
+    if (s + FFT_SIZE > mono.length) break;
+    processFrame(s);
     cnt++;
   }
 
@@ -287,23 +368,13 @@ export function stftSpectrum(mono, sr) {
   if (lastFr % step !== 0) {
     const s = lastFr * STFT_HOP;
     if (s + FFT_SIZE <= mono.length) {
-      for (let i = 0; i < FFT_SIZE; i++) {
-        re[i] = mono[s + i] * HANN_WINDOW[i];
-        im[i] = 0;
-      }
-      fft2048(re, im);
-      for (let k = 0; k < half; k++) {
-        const pow = re[k] * re[k] + im[k] * im[k];
-        ap[k] += pow;
-        if (pow > sibPeak[k]) sibPeak[k] = pow;
-      }
+      processFrame(s);
       cnt++;
     }
   }
 
   for (let k = 0; k < half; k++) ap[k] /= cnt;
 
-  const bHz = sr / FFT_SIZE;
   const f2 = Math.pow(2, 1 / 6);
   const energy = T3.map(fc => {
     const lo = Math.max(0, Math.floor(fc / f2 / bHz));
@@ -315,8 +386,6 @@ export function stftSpectrum(mono, sr) {
   const tot = energy.reduce((s, v) => s + v, 0) || 1e-12;
   const ratio = energy.map(e => e / tot);
 
-  const sibLo = Math.floor(5000 / bHz);
-  const sibHi = Math.min(half - 1, Math.ceil(8000 / bHz));
   let sibMaxP = 1e-24;
   for (let k = sibLo; k <= sibHi; k++) if (sibPeak[k] > sibMaxP) sibMaxP = sibPeak[k];
   const pSib = 10 * Math.log10(sibMaxP / HANN_NORM_DENOM);
@@ -334,7 +403,208 @@ export function stftSpectrum(mono, sr) {
   }
   const sfm8k = airCnt > 0 ? Math.exp(airLogSum / airCnt) / (airSum / airCnt) : 1;
 
-  return { ratio, energy, pSib, sfm8k };
+  return { ratio, energy, pSib, sfm8k, sibilanceFrames };
+}
+
+function detectSibilanceSegments(sibilanceFrames, noiseFloor, noiseFloorReliable, overallRms, overallSibRatio, monoSafe, dur) {
+  if (!monoSafe || !Array.isArray(sibilanceFrames) || !sibilanceFrames.length) return [];
+  const elevatedOverall = overallSibRatio > THRESHOLDS.sibilanceRatio * 0.7;
+  const sibThresh = Math.max(THRESHOLDS.sibilanceRatio * 1.8, 0.12);
+  const activeDbMin = noiseFloorReliable ? noiseFloor + 10 : Math.min(noiseFloor + 3, overallRms - 10);
+
+  const hits = [];
+  for (const fr of sibilanceFrames) {
+    const isHit = (elevatedOverall && fr.sibRatio > sibThresh && fr.frameDb > activeDbMin)
+      || (fr.sibRatio > 0.22 && fr.frameDb > activeDbMin);
+    if (isHit) hits.push(fr);
+  }
+  if (!hits.length) return [];
+
+  const segments = [];
+  let cur = {
+    startSec: hits[0].tSec,
+    endSec: hits[0].tSec,
+    peakSec: hits[0].tSec,
+    score: hits[0].sibRatio
+  };
+  for (let i = 1; i < hits.length; i++) {
+    const h = hits[i];
+    if (h.tSec - cur.endSec <= 0.6) {
+      cur.endSec = h.tSec;
+      if (h.sibRatio > cur.score) {
+        cur.score = h.sibRatio;
+        cur.peakSec = h.tSec;
+      }
+    } else {
+      segments.push(cur);
+      cur = { startSec: h.tSec, endSec: h.tSec, peakSec: h.tSec, score: h.sibRatio };
+    }
+  }
+  segments.push(cur);
+
+  return segments.map(seg => {
+    const startSec = round2(clamp(seg.startSec, 0, dur));
+    const endSec = round2(clamp(Math.max(seg.endSec, startSec + 0.15), 0, dur));
+    const peakSec = round2(clamp(seg.peakSec, 0, dur));
+    const score = round2(seg.score);
+    return {
+      type: 'sibilance',
+      startSec,
+      endSec,
+      peakSec,
+      score,
+      label: '齒音偏重',
+      detail: `5–8kHz 瞬態齒音佔比 ${(score * 100).toFixed(0)}%，建議於 Slot 2 DeEsser 收斂`
+    };
+  });
+}
+
+function detectNoisePauseSegments(fDbs, frameSec, noiseFloor, noiseFloorReliable, monoSafe, dur) {
+  if (!monoSafe || !noiseFloorReliable || noiseFloor <= THRESHOLDS.noiseBaseDbfs || !fDbs.length) {
+    return [];
+  }
+
+  const hits = [];
+  for (let i = 0; i < fDbs.length; i++) {
+    const db = fDbs[i];
+    if (db <= noiseFloor + 8 && db > THRESHOLDS.noiseBaseDbfs) {
+      hits.push({ idx: i, tSec: i * frameSec, db });
+    }
+  }
+  if (!hits.length) return [];
+
+  const runs = [];
+  let cur = {
+    startSec: hits[0].tSec,
+    endSec: hits[0].tSec + frameSec,
+    sumDb: hits[0].db,
+    count: 1
+  };
+  for (let i = 1; i < hits.length; i++) {
+    const h = hits[i];
+    if (h.tSec - cur.endSec < 0.3) {
+      cur.endSec = h.tSec + frameSec;
+      cur.sumDb += h.db;
+      cur.count++;
+    } else {
+      runs.push(cur);
+      cur = { startSec: h.tSec, endSec: h.tSec + frameSec, sumDb: h.db, count: 1 };
+    }
+  }
+  runs.push(cur);
+
+  return runs
+    .filter(r => r.endSec - r.startSec >= 0.25)
+    .map(r => {
+      const startSec = round2(clamp(r.startSec, 0, dur));
+      const endSec = round2(clamp(r.endSec, 0, dur));
+      const valueDb = round1(r.sumDb / r.count);
+      return {
+        type: 'noise',
+        startSec,
+        endSec,
+        peakSec: round2((startSec + endSec) / 2),
+        valueDb,
+        label: '底噪停頓',
+        detail: `停頓段底噪約 ${valueDb.toFixed(1)} dBFS（高於 ${THRESHOLDS.noiseBaseDbfs} dBFS 門檻）`
+      };
+    });
+}
+
+/**
+ * Resolve dynamic waveform problem markers (peak exceedance at current targetTp, sibilance, noisy pauses).
+ * Caps quick-jump `top` list at 5 items while preserving representation across detected issue types.
+ */
+export function resolveProblemMarkers(analysis, targetTpDb = PLATFORM_PRESETS.company_loud.targetTp) {
+  const tl = analysis?.problemTimeline;
+  if (!tl) return { all: [], top: [] };
+
+  const dur = Number.isFinite(analysis.dur) ? analysis.dur : 0;
+  const winSec = tl.windowSec || 0.1;
+  const winPeaks = tl.windowPeakDb || [];
+  const peakSegments = [];
+
+  let cur = null;
+  for (let i = 0; i < winPeaks.length; i++) {
+    const pk = winPeaks[i];
+    if (pk > targetTpDb) {
+      const t0 = i * winSec;
+      const t1 = Math.min(dur > 0 ? dur : (i + 1) * winSec, (i + 1) * winSec);
+      if (cur && t0 - cur.endSec < 0.5) {
+        cur.endSec = t1;
+        if (pk > cur.peakDb) {
+          cur.peakDb = pk;
+          cur.peakSec = (t0 + t1) / 2;
+        }
+      } else {
+        if (cur) peakSegments.push(cur);
+        cur = { startSec: t0, endSec: t1, peakSec: (t0 + t1) / 2, peakDb: pk };
+      }
+    }
+  }
+  if (cur) peakSegments.push(cur);
+
+  if (peakSegments.length === 0 && dur > 0 && Number.isFinite(analysis.tpDb) && analysis.tpDb > targetTpDb) {
+    peakSegments.push({
+      startSec: 0,
+      endSec: Math.min(dur, winSec),
+      peakSec: Math.min(dur, winSec) / 2,
+      peakDb: analysis.tpDb
+    });
+  }
+
+  const peakMarkers = peakSegments.map(seg => {
+    const peakDb = round1(seg.peakDb);
+    return {
+      type: 'peak',
+      startSec: round2(clamp(seg.startSec, 0, dur)),
+      endSec: round2(clamp(Math.max(seg.endSec, seg.startSec + 0.1), 0, dur)),
+      peakSec: round2(clamp(seg.peakSec, 0, dur)),
+      peakDb,
+      label: '爆音風險',
+      detail: `峰值達 ${peakDb.toFixed(1)} dBTP，超過上限 ${targetTpDb.toFixed(1)} dBTP`
+    };
+  });
+
+  const all = [
+    ...peakMarkers,
+    ...(tl.sibilanceSegments || []),
+    ...(tl.noiseSegments || [])
+  ].sort((a, b) => a.startSec - b.startSec);
+
+  if (all.length === 0) return { all: [], top: [] };
+
+  const severity = m => {
+    if (m.type === 'peak') return 100 + Math.max(0, (m.peakDb ?? targetTpDb) - targetTpDb) * 10;
+    if (m.type === 'sibilance') return 50 + (m.score ?? 0) * 100;
+    return 30 + Math.max(0, (m.valueDb ?? THRESHOLDS.noiseBaseDbfs) - THRESHOLDS.noiseBaseDbfs);
+  };
+
+  const ranked = all.map((m, idx) => ({ m, idx, sev: severity(m) }));
+  const pickedIds = new Set();
+
+  for (const type of ['peak', 'sibilance', 'noise']) {
+    const bestOfType = ranked
+      .filter(item => item.m.type === type)
+      .sort((a, b) => b.sev - a.sev)[0];
+    if (bestOfType && pickedIds.size < 5) {
+      pickedIds.add(bestOfType.idx);
+    }
+  }
+
+  ranked
+    .slice()
+    .sort((a, b) => b.sev - a.sev)
+    .forEach(item => {
+      if (pickedIds.size < 5) pickedIds.add(item.idx);
+    });
+
+  const top = ranked
+    .filter(item => pickedIds.has(item.idx))
+    .sort((a, b) => a.m.startSec - b.m.startSec)
+    .map(item => item.m);
+
+  return { all, top };
 }
 
 export function computeWaveformPeaks(mono, channels, bins = ANALYSIS_LIMITS.waveformBins) {
@@ -377,7 +647,7 @@ export function computeWaveformPeaks(mono, channels, bins = ANALYSIS_LIMITS.wave
  * Main acoustic analyzer.
  * Accepts either an AudioBuffer-like object or `{ channels, sampleRate, duration }`.
  */
-export function analyzeAudio(input, onProgress) {
+export function analyzeAudio(input, onProgress, options = {}) {
   const report = (stage, progress) => {
     if (typeof onProgress === 'function') onProgress(stage, progress);
   };
@@ -425,12 +695,14 @@ export function analyzeAudio(input, onProgress) {
 
   report('計算 4x Estimated True Peak…', 0.28);
   const tpDb = Math.max(...channels.map(truePeak), toDb(0));
+  const windowPeakDb = computeWindowPeakDb(channels, sr);
 
   report('計算 K-Weighting 閘門響度…', 0.48);
   const kwRms = integratedLoudness(channels, sr);
 
   report('分析動態範圍與靜音谷底…', 0.65);
   const fLen = Math.max(1, Math.round(sr * 0.05));
+  const frameSec = sr > 0 ? fLen / sr : 0.05;
   const fDbs = [];
   for (let i = 0; i < len; i += fLen) {
     const e = Math.min(i + fLen, len);
@@ -501,9 +773,10 @@ export function analyzeAudio(input, onProgress) {
     const corr = clamp(denom > 1e-9 ? cov / denom : 1, -1, 1);
     stereo = { corr, width: (1 - corr) / 2 };
   }
+  const monoSafe = !stereo || stereo.corr >= 0;
 
   report('執行 STFT 1/3 Octave 頻譜分析…', 0.82);
-  const { ratio: specRatio, energy: specEnergy, pSib, sfm8k } = stftSpectrum(mono, sr);
+  const { ratio: specRatio, energy: specEnergy, pSib, sfm8k, sibilanceFrames } = stftSpectrum(mono, sr);
 
   const sumR = (lo, hi) => T3.reduce((s, fc, i) => (fc >= lo && fc <= hi ? s + specRatio[i] : s), 0);
   const peakFc = (lo, hi) => {
@@ -533,7 +806,25 @@ export function analyzeAudio(input, onProgress) {
     pkSibilance: peakFc(5000, 8000)
   };
 
-  report('建立波形預覽峰值…', 0.94);
+  report('偵測波形問題區段與建立波峰…', 0.94);
+  const sibilanceSegments = detectSibilanceSegments(
+    sibilanceFrames,
+    noiseFloor,
+    noiseFloorReliable,
+    overallRms,
+    bands.sibilance,
+    monoSafe,
+    dur
+  );
+  const noiseSegments = detectNoisePauseSegments(fDbs, frameSec, noiseFloor, noiseFloorReliable, monoSafe, dur);
+  const problemTimeline = {
+    windowSec: 0.1,
+    windowPeakDb,
+    sibilanceSegments,
+    noiseSegments
+  };
+  const targetTpDb = Number.isFinite(options?.targetTp) ? options.targetTp : PLATFORM_PRESETS.company_loud.targetTp;
+  const markers = resolveProblemMarkers({ dur, tpDb, problemTimeline }, targetTpDb);
   const waveform = computeWaveformPeaks(mono, channels, ANALYSIS_LIMITS.waveformBins);
 
   report('分析完成', 1.0);
@@ -566,6 +857,8 @@ export function analyzeAudio(input, onProgress) {
     pSib,
     sfm8k,
     waveform,
+    problemTimeline,
+    markers,
     channelCaveat: ch > 2
       ? '超過雙聲道：Estimated Integrated Loudness 採各聲道等權加總；頻譜、噪音與波形仍由平均 mono downmix 衍生。'
       : undefined

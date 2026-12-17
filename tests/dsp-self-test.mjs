@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { analyzeAudio, integratedLoudness, truePeak } from '../src/dsp/analysis-core.js';
 import {
-  applyLookAheadLimiter,
-  encodeWav,
-  finalizeMasterAndEncode
-} from '../src/dsp/mastering-core.js';
+  analyzeAudio,
+  integratedLoudness,
+  resolveProblemMarkers,
+  truePeak
+} from '../src/dsp/analysis-core.js';
 
 function buffer(channels, sampleRate = 48000) {
   return {
@@ -116,73 +116,55 @@ const surround = analyzeAudio(buffer([mono, mono, mono]));
 assert.ok(surround.channelCaveat, 'more than two channels exposes channelCaveat');
 assert.ok(surround.waveform && surround.waveform.min.length >= 64, 'precomputed waveform peaks returned');
 
-// 10. Mastering core: Look-Ahead Limiter, Loudness Trim, WAV encoder, and BGM Auto-Ducking.
-const hotVoice = new Float32Array(48000);
-for (let i = 0; i < hotVoice.length; i++) hotVoice[i] = 1.6 * Math.sin((2 * Math.PI * 440 * i) / 48000);
-applyLookAheadLimiter([hotVoice], 48000, -1.0, 5, 50);
-assert.ok(truePeak(hotVoice) <= -0.95, `Look-Ahead Limiter caps True Peak <= -1.0 dBTP (got ${truePeak(hotVoice).toFixed(2)})`);
-
-const quietVoice = new Float32Array(48000);
-for (let i = 0; i < quietVoice.length; i++) quietVoice[i] = 0.04 * Math.sin((2 * Math.PI * 350 * i) / 48000);
-const exported = finalizeMasterAndEncode([quietVoice], 48000, {
-  targetLufs: -14,
-  ceilingDbtp: -1.0,
-  applyLimiter: true,
-  applyLoudnessTrim: true,
-  bitDepth: 24
-});
-approx(exported.afterStats.kwRms, -14, 0.8, 'finalizeMasterAndEncode hits target LUFS');
-assert.ok(exported.afterStats.tpDb <= -0.95, 'finalizeMasterAndEncode obeys True Peak ceiling');
-const header = new TextDecoder().decode(new Uint8Array(exported.wavBuffer, 0, 12));
-assert.equal(header, 'RIFF' + header.slice(4, 8) + 'WAVE', 'WAV header is valid RIFF/WAVE');
-assert.equal(exported.wavBuffer.byteLength, 44 + 48000 * 3, '24-bit mono WAV byte length exact');
-
-const wav16 = encodeWav([new Float32Array(100), new Float32Array(100)], 48000, 16);
-assert.equal(wav16.byteLength, 44 + 100 * 2 * 2, '16-bit stereo WAV byte length exact');
-
-// 11. Independent BGM WAV finishing across all 3 level modes ('keep', 'reference', 'bed').
-function makeBgmStem(amp = 0.25) {
-  const ch = new Float32Array(48000);
-  for (let i = 0; i < ch.length; i++) ch[i] = amp * Math.sin((2 * Math.PI * 660 * i) / 48000);
-  return [ch];
+// 10. Company -3.0 dBTP peak ceiling marker detection & dynamic target recalculation.
+const companyPeakSignal = new Float32Array(48000 * 2);
+for (let i = 0; i < companyPeakSignal.length; i++) {
+  const inHotBurst = i >= 48000 * 0.5 && i < 48000 * 0.8;
+  const amp = inHotBurst ? 0.84 : 0.25; // -1.51 dBFS in burst, -12 dBFS elsewhere
+  companyPeakSignal[i] = amp * Math.sin((2 * Math.PI * 440 * i) / 48000);
 }
-const origBgmLufs = integratedLoudness(makeBgmStem(0.25), 48000);
+const companyPeakRes = analyzeAudio(buffer([companyPeakSignal], 48000), null, { targetTp: -3.0 });
+const peakMarkersAtMinus3 = companyPeakRes.markers.all.filter(m => m.type === 'peak');
+assert.equal(peakMarkersAtMinus3.length, 1, 'company -3.0 dBTP ceiling flags -1.5 dBFS burst as peak marker');
+assert.ok(peakMarkersAtMinus3[0].startSec >= 0.4 && peakMarkersAtMinus3[0].startSec <= 0.6, 'peak marker localizes burst timestamp');
 
-const bgmKeep = finalizeMasterAndEncode(makeBgmStem(0.25), 48000, {
-  targetLufs: null,
-  ceilingDbtp: -1.0,
-  applyLimiter: true,
-  applyLoudnessTrim: false,
-  bitDepth: 24
-});
-approx(bgmKeep.afterStats.kwRms, origBgmLufs, 0.3, 'BGM keep mode preserves original loudness');
-assert.ok(bgmKeep.afterStats.tpDb <= -0.95, 'BGM keep mode obeys True Peak ceiling');
+const peakMarkersAtMinus1 = resolveProblemMarkers(companyPeakRes, -1.0).all.filter(m => m.type === 'peak');
+assert.equal(peakMarkersAtMinus1.length, 0, 'switching target ceiling to -1.0 dBTP clears -1.5 dBFS peak marker');
 
-const bgmRef = finalizeMasterAndEncode(makeBgmStem(0.25), 48000, {
-  targetLufs: -14,
-  ceilingDbtp: -1.0,
-  applyLimiter: true,
-  applyLoudnessTrim: true,
-  bitDepth: 24
-});
-approx(bgmRef.afterStats.kwRms, -14, 0.6, 'BGM reference mode aligns to -14 LUFS');
-assert.ok(bgmRef.afterStats.tpDb <= -0.95, 'BGM reference mode obeys True Peak ceiling');
+// 11. Sibilance & noisy pause markers, clean audio zero-marker guarantee, top-5 cap & deep finiteness.
+const sibBurst = new Float32Array(48000 * 2);
+for (let i = 0; i < sibBurst.length; i++) {
+  const inSib = i >= 48000 * 0.6 && i < 48000 * 0.9;
+  sibBurst[i] = inSib
+    ? 0.4 * Math.sin((2 * Math.PI * 6500 * i) / 48000)
+    : 0.25 * Math.sin((2 * Math.PI * 300 * i) / 48000);
+}
+const sibRes = analyzeAudio(buffer([sibBurst], 48000), null, { targetTp: -3.0 });
+assert.ok(sibRes.markers.all.some(m => m.type === 'sibilance'), 'sibilance burst creates sibilance waveform marker');
 
-const bgmBed = finalizeMasterAndEncode(makeBgmStem(0.25), 48000, {
-  targetLufs: -31,
-  ceilingDbtp: -1.0,
-  applyLimiter: true,
-  applyLoudnessTrim: true,
-  bitDepth: 24
-});
-approx(bgmBed.afterStats.kwRms, -31, 0.6, 'BGM bed mode aligns to -31 LUFS dialogue bed level');
-assert.ok(bgmBed.afterStats.tpDb <= -0.95, 'BGM bed mode obeys True Peak ceiling');
+assert.ok(pausedRes.markers.all.some(m => m.type === 'noise'), 'noisy pause creates noise waveform marker');
+
+const cleanAudio = new Float32Array(48000 * 2);
+for (let i = 0; i < cleanAudio.length; i++) cleanAudio[i] = 0.2 * Math.sin((2 * Math.PI * 300 * i) / 48000);
+const cleanRes = analyzeAudio(buffer([cleanAudio], 48000), null, { targetTp: -3.0 });
+assert.equal(cleanRes.markers.all.length, 0, 'clean audio below -3.0 dBTP produces zero problem markers');
+
+const multiSpike = new Float32Array(48000 * 10);
+for (let i = 0; i < multiSpike.length; i++) {
+  const sec = i / 48000;
+  const inSpike = Math.abs(sec - Math.floor(sec) - 0.5) < 0.08;
+  multiSpike[i] = (inSpike ? 0.85 : 0.15) * Math.sin((2 * Math.PI * 440 * i) / 48000);
+}
+const multiSpikeRes = analyzeAudio(buffer([multiSpike], 48000), null, { targetTp: -3.0 });
+assert.ok(multiSpikeRes.markers.all.length >= 8, 'all separated peak spikes recorded in markers.all');
+assert.equal(multiSpikeRes.markers.top.length, 5, 'quick-jump markers.top capped at 5 items');
+assertFiniteDeep(multiSpikeRes, 'multi-spike-result');
 
 console.log(JSON.stringify({
   ok: true,
   fixtures: [
     'mono', 'identical-stereo', 'left-hot', 'anti-phase', 'short', 'zero',
-    'pruned-true-peak-parity', 'pause-aware-noise-floor', 'lookahead-limiter',
-    'master-wav-24bit-16bit', 'independent-bgm-level-modes'
+    'pruned-true-peak-parity', 'pause-aware-noise-floor', 'surround-waveform',
+    'company-minus-3dbtp-peak-markers', 'sibilance-noise-top5-markers'
   ]
 }));
