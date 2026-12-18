@@ -35,7 +35,7 @@ async function chooseTrackWithKeyboard(page, trackId, file) {
   await chooser.setFiles(file);
 }
 
-test('v0.7.0 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
+test('v0.7.1 empty, loading, preview states, subtraction, copy, and keyboard navigation', async ({ page }) => {
   const errors = [];
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -43,7 +43,7 @@ test('v0.7.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.goto('/');
-    await expect(page.locator('#versionBadge')).toContainText('v0.7.0');
+    await expect(page.locator('#versionBadge')).toContainText('v0.7.1');
     await expect(page.locator('#platformSel')).toHaveValue('company_loud');
     await expect(page.locator('#rDisp')).toContainText('-14 LUFS');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
@@ -75,7 +75,7 @@ test('v0.7.0 empty, loading, preview states, subtraction, copy, and keyboard nav
   await expect(page.locator('#res-voice .btn-copy-fx').first()).toBeVisible();
   await expect(page.locator('#fx-voice-deesser table.p')).toContainText('Multiband');
   await expect(page.locator('#fx-voice-eq table.p')).toContainText('Gain（左側總增益）');
-  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('Look-Ahead Time');
+  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-3.2 dB');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
   await page.locator('#copyBtn').click();
@@ -135,7 +135,7 @@ test('two-step upload, real-time target recalculation, Step 3 3-mode QC, calibra
   await page.locator('#platformSel').selectOption('youtube');
   await expect(page.locator('#mDisp')).toContainText('-1.0 dBTP');
   await page.locator('#tab-voice').click();
-  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-1.0 dB');
+  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-1.2 dB');
 
   // Step 3 Delivery QC upload, 3-mode switching (mix/voice/bgm), PR remediation & live recalculation
   await page.locator('#qcSection').scrollIntoViewIfNeeded();
@@ -159,16 +159,19 @@ test('two-step upload, real-time target recalculation, Step 3 3-mode QC, calibra
   await expect(page.locator('#qcVerdict')).not.toHaveText(qcVerdictYoutube);
   await page.locator('#platformSel').selectOption('youtube');
 
-  // Local anonymized calibration log (localStorage write, no filenames stored, copy Markdown, clear)
+  // Local anonymized calibration log (localStorage write, numeric sourceLufs, no filenames stored, copy Markdown, clear)
   await page.locator('#calSection').scrollIntoViewIfNeeded();
   await page.locator('#calNoteInput').fill('已於 PR 補測複檢');
   await page.locator('#calSaveBtn').click();
   await expect(page.locator('#calList tbody tr')).toHaveCount(1);
+  await expect(page.locator('#calList')).toContainText('LUFS');
   await expect(page.locator('#calCopyMdBtn')).toBeEnabled();
   await expect(page.locator('#calExportJsonBtn')).toBeEnabled();
 
   const storedLogRaw = await page.evaluate(() => localStorage.getItem('audio_qc_calibration_log_v1'));
   expect(storedLogRaw).toBeTruthy();
+  const parsedLog = JSON.parse(storedLogRaw);
+  expect(typeof parsedLog[0]?.sourceLufs).toBe('number');
   for (const leakedName of ['sample-voice.wav', 'sample-bgm.wav', 'pr-export-qc.wav']) {
     expect(storedLogRaw).not.toContain(leakedName);
   }

@@ -45,6 +45,10 @@ export function buildCalibrationEntry(state, qcResult, note = '', options = {}) 
   const ba = state?.tracks?.bgm?.analysis || null;
   const settings = state?.settings || {};
 
+  const sourceLufs = qcMode === 'bgm'
+    ? (ba && Number.isFinite(ba.kwRms) ? round1(ba.kwRms) : null)
+    : (va && Number.isFinite(va.kwRms) ? round1(va.kwRms) : null);
+
   let sourceMetrics = null;
   if (qcMode === 'voice' && va) {
     sourceMetrics = {
@@ -117,6 +121,7 @@ export function buildCalibrationEntry(state, qcResult, note = '', options = {}) 
     recordedAt: String(options.recordedAt || new Date().toISOString()),
     appVersion: APP_VERSION,
     qcMode,
+    sourceLufs,
     targetLufs: round1(qcResult.targetLufs),
     targetTp: round1(qcResult.targetTp),
     sourceMetrics,
@@ -280,9 +285,13 @@ export function formatCalibrationMarkdown(entries = []) {
   if (list.length === 0) {
     lines.push('（尚無校準紀錄）');
   } else {
-    lines.push('| 紀錄時間 | 模式 | 目標 (LUFS / dBTP) | 實測 (LUFS / dBTP / LRA) | LUFS 偏差 | 峰值超標 | 燈號 | 建議關鍵設定摘要 | 備註 |');
-    lines.push('| --- | --- | --- | --- | ---: | ---: | --- | --- | --- |');
+    lines.push('| 紀錄時間 | 模式 | 原始輸入 LUFS | 目標 (LUFS / dBTP) | 實測 (LUFS / dBTP / LRA) | LUFS 偏差 | 峰值超標 | 燈號 | 建議關鍵設定摘要 | 備註 |');
+    lines.push('| --- | --- | ---: | --- | --- | ---: | ---: | --- | --- | --- |');
     for (const e of list) {
+      const rawSrc = (typeof e.sourceLufs === 'number' && Number.isFinite(e.sourceLufs))
+        ? e.sourceLufs
+        : (e.sourceMetrics?.lufs ?? e.sourceMetrics?.voice?.lufs ?? null);
+      const srcStr = (typeof rawSrc === 'number' && Number.isFinite(rawSrc)) ? `${rawSrc.toFixed(1)} LUFS` : '—';
       const targetStr = `${Number(e.targetLufs).toFixed(1)} / ${Number(e.targetTp).toFixed(1)}`;
       const measuredStr = `${Number(e.qcMetrics.lufs).toFixed(1)} / ${Number(e.qcMetrics.tpDb).toFixed(1)} / ${Number(e.qcMetrics.lra).toFixed(1)} LU`;
       const overVal = Number(e.deltas.tpOverDb) || 0;
@@ -298,7 +307,7 @@ export function formatCalibrationMarkdown(entries = []) {
       }
       const sugStr = sugParts.join(' ; ') || '未記錄來源原音';
       lines.push(
-        `| ${escapeMdCell(e.recordedAt)} | ${escapeMdCell(e.qcMode)} | ${targetStr} | ${measuredStr} | ${fmtSigned(e.deltas.lufsDiff)} dB | ${overStr} | ${escapeMdCell(e.statuses.overall.toUpperCase())} | ${escapeMdCell(sugStr)} | ${escapeMdCell(e.note || '—')} |`
+        `| ${escapeMdCell(e.recordedAt)} | ${escapeMdCell(e.qcMode)} | ${srcStr} | ${targetStr} | ${measuredStr} | ${fmtSigned(e.deltas.lufsDiff)} dB | ${overStr} | ${escapeMdCell(e.statuses.overall.toUpperCase())} | ${escapeMdCell(sugStr)} | ${escapeMdCell(e.note || '—')} |`
       );
     }
   }
