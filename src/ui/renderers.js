@@ -458,12 +458,19 @@ export function renderCalibrationLog(elements, entries = [], stats = null) {
         const diff = Number(e.deltas?.lufsDiff) || 0;
         const tpOver = Number(e.deltas?.tpOverDb) || 0;
         const diffStr = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)} dB`;
+        const rawSourceLufs = (typeof e.sourceLufs === 'number' && Number.isFinite(e.sourceLufs))
+          ? e.sourceLufs
+          : (e.sourceMetrics?.lufs ?? e.sourceMetrics?.voice?.lufs ?? null);
+        const srcStr = (typeof rawSourceLufs === 'number' && Number.isFinite(rawSourceLufs))
+          ? `${rawSourceLufs.toFixed(1)} LUFS`
+          : '—';
         const measuredStr = `${Number(e.qcMetrics.lufs).toFixed(1)} / ${Number(e.qcMetrics.tpDb).toFixed(1)} / ${Number(e.qcMetrics.lra).toFixed(1)}`;
         const targetStr = `${Number(e.targetLufs).toFixed(1)} / ${Number(e.targetTp).toFixed(1)}`;
         return `
           <tr>
             <td class="num-cell">${escapeHtml(ts)}</td>
             <td><code>${escapeHtml(e.qcMode)}</code></td>
+            <td class="num-cell">${escapeHtml(srcStr)}</td>
             <td class="num-cell">${escapeHtml(targetStr)}</td>
             <td class="num-cell">${escapeHtml(measuredStr)}</td>
             <td class="num-cell">${escapeHtml(diffStr)}${tpOver > 0 ? `（TP +${tpOver.toFixed(2)}）` : ''}</td>
@@ -479,6 +486,7 @@ export function renderCalibrationLog(elements, entries = [], stats = null) {
               <tr>
                 <th>紀錄時間</th>
                 <th>模式</th>
+                <th>原始輸入</th>
                 <th>目標 (LUFS/TP)</th>
                 <th>實測 (LUFS/TP/LRA)</th>
                 <th>偏差</th>

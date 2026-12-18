@@ -2,6 +2,16 @@
 
 Compact record of project iterations. Keep entries factual and short.
 
+## 2026-12-18
+
+### Calibrate Hard Limiter inter-sample margin, MakeUp/Track Fader loss compensation, and calibration sourceLufs (v0.7.1)
+- Bumped `APP_VERSION` (`2026-12-18`) and `package.json` to `0.7.1` on branch `feat/v0.7.1-gain-and-tp-calibration` (branched from `origin/main` `2824860` / PR #23).
+- Added `THRESHOLDS.limiterInterSampleMarginDb = 0.2` in `src/config.js` and updated both Voice Slot 5 `Hard Limiter` (`buildVoiceChain`) and Step 3 `Master` `Hard Limiter` remediation (`evaluateDeliveryQc`) in `src/rules/engine.js` to target `clamp(targetTp - 0.2, ...)` (e.g., `-3.2 dB` for `-3.0 dBTP`, `-1.2 dB` for `-1.0 dBTP`).
+- Reordered `buildVoiceChain` so Slot 4 `Parametric Equalizer` parameters are computed before Slot 3 `Dynamics MakeUp`, adding compression attenuation compensation (`dynGrCompDb = round1(clamp((1 - 1 / ratio) * 4.0, 0, 2.8))`) and EQ cut compensation (`eqCutCompDb = round1(clamp(voiceEqNegativeCutSum * 0.25 + (voiceHpEnabled ? 0.4 : 0), 0, 1.5))`) when `flags.dynamics` is enabled while preserving `baseMakeUpDb >= 0` and strict `PR_V26_LIMITS.dynamics` (`0–24 dB`).
+- Reordered `buildBgmChain` so Slot 1 `Parametric Equalizer` and Slot 2 `Dynamics` are computed before `Track Fader`, adding `bgmEqCompDb` (`clamp((activeBand2Cut + activeBand3Cut) * 0.42 + (bgmHpEnabled ? 0.5 : 0), 0, 5.0)`) and `bgmDynCompDb` (`clamp((1 - 1 / bgmRatio) * 3.5, 0, 2.5)`) to both `rawDialogueFader` and `rawNoSpeechFader` while preserving `Track Fader <= +15.0 dB` + right-click `Audio Gain` overflow split.
+- Added anonymized numeric `sourceLufs` (`voice`/`mix` -> Step 1 Voice LUFS, `bgm` -> Step 2 BGM LUFS, or `null`) to `buildCalibrationEntry` and rendered the new `原始輸入 LUFS` / `原始輸入` columns in `formatCalibrationMarkdown`, `renderCalibrationLog`, and `index.html` with zero filenames or audio binaries.
+- Updated `scripts/report-self-test.mjs` (`17` check groups including Check 17), `tests/app.spec.mjs`, and `tests/desktop-smoke.spec.mjs`; verified `! rg -n '0\.7\.0' tests/ scripts/ src/ index.html package.json`, `npm run build`, `npm run lint`, `npm run test:dsp` (`16` fixtures), `npm run test:report` (`17` checks), and Python Playwright 3-browser smoke (`chromium`/`firefox`/`webkit`) + Chromium E2E (`verify_v050.py`).
+
 ## 2026-12-17
 
 ### Add Step 3 three-mode QC split, PR v26 remediation tips, and anonymized calibration log (v0.7.0)

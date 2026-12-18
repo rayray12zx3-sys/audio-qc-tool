@@ -52,7 +52,7 @@ const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 assert.ok(indexHtml.includes('href="styles.css"'), 'index.html references styles.css');
 assert.ok(indexHtml.includes('type="module" src="./src/main.js"'), 'index.html loads ES module src/main.js');
 assert.equal(packageData.version, APP_VERSION, 'package.json version matches APP_VERSION');
-assert.equal(APP_VERSION, '0.7.0', 'APP_VERSION is 0.7.0');
+assert.equal(APP_VERSION, '0.7.1', 'APP_VERSION is 0.7.1');
 assert.equal(DEFAULT_PLATFORM_KEY, 'company_loud', 'default preset is company_loud');
 assert.equal(DEFAULT_QC_MODE, 'mix', 'default Step 3 QC mode is mix');
 assert.equal(CALIBRATION_LOG_KEY, 'audio_qc_calibration_log_v1');
@@ -79,7 +79,7 @@ removedIds.forEach(token => {
   'wf-markers-qc', 'play-qc', 'loop-qc',
   'calSection', 'calNoteInput', 'calSaveBtn', 'calStats', 'calCopyMdBtn', 'calExportJsonBtn', 'calClearBtn', 'calList'
 ].forEach(token => {
-  assert.ok(indexHtml.includes(token), `v0.7.0 token "${token}" present in index.html`);
+  assert.ok(indexHtml.includes(token), `v0.7.1 token "${token}" present in index.html`);
 });
 assert.ok(!/<details[^>]*id="customDetails"[^>]*\bopen\b/.test(indexHtml), 'customDetails collapsed by default');
 assert.ok(!/<details[^>]*id="essentialSoundDetails"[^>]*\bopen\b/.test(indexHtml), 'essentialSoundDetails collapsed by default');
@@ -140,7 +140,7 @@ assert.ok(dyFx.params[0].value.includes('勾選'), 'Dynamics explicitly indicate
 assert.ok(eqFx.params.some(p => p.name.startsWith('HP')) && eqFx.params.some(p => p.name.startsWith('Band')), 'Parametric EQ lists HP and Bands');
 assert.ok(eqFx.params.some(p => p.name === 'Gain（左側總增益）'), 'Parametric EQ labels Gain（左側總增益）');
 assert.ok(!eqFx.params.some(p => p.name === 'Master Gain'), 'Master Gain renamed to Gain（左側總增益）');
-assert.equal(limFx.params.find(p => p.name === 'Maximum Amplitude')?.value, '-3.0 dB', 'Hard Limiter Maximum Amplitude locks to -3.0 dB');
+assert.equal(limFx.params.find(p => p.name === 'Maximum Amplitude')?.value, '-3.2 dB', 'Hard Limiter Maximum Amplitude locks to -3.2 dB (with 0.2 dB inter-sample margin)');
 assert.equal(limFx.params.find(p => p.name === 'Look-Ahead Time')?.value, '7 ms', 'Hard Limiter Look-Ahead Time defaults to 7 ms');
 assert.equal(limFx.params.find(p => p.name === 'Release Time')?.value, '100 ms', 'Hard Limiter Release Time defaults to 100 ms');
 
@@ -180,7 +180,12 @@ assert.deepEqual(bgmSolo.effects.map(e => e.id), BGM_CHAIN_ORDER.map(n => n.id))
 
 const bgmPaired = buildBgmChain(bgmClash, { platform: PLATFORM_PRESETS.company_loud, duckType: 'vlog' }, voiceClash);
 assert.equal(bgmPaired.hasVoiceBaseline, true, 'BGM with Step 1 Voice locks baseline');
-assert.equal(bgmPaired.faderPlan.dialogueFaderDb, -19, 'BGM Track Fader drops -12 LUFS track to -31 LUFS bed (-19 dB)');
+assert.ok(bgmPaired.faderPlan.bgmEffectCompDb > 0, 'BGM paired with Voice includes positive EQ/Dynamics loss compensation');
+assert.equal(
+  bgmPaired.faderPlan.dialogueFaderDb,
+  Number((-19 + bgmPaired.faderPlan.bgmEffectCompDb).toFixed(1)),
+  'BGM Track Fader drops -12 LUFS track to -31 LUFS bed plus EQ/Dynamics compensation'
+);
 assert.equal(bgmPaired.effects.find(e => e.id === 'bgmeq').confidence, '中高', 'cross-track comparison upgrades Parametric EQ confidence');
 
 // 7. Real-time target recalculation across company_loud, company_natural, youtube, custom, and lossy outFmt
@@ -194,17 +199,17 @@ const lossyCustomRes = buildVoiceChain(cappedVoice, {
 });
 
 assert.equal(loudRes.effectiveSettings.clipGainDb, 2, 'company_loud (-3.0 dBTP) caps Audio Gain at +2.0 dB from -6 dBTP');
-assert.equal(loudRes.effectiveSettings.dynamics.makeUpDb, 4, 'company_loud moves +4.0 dB residual to Compressor MakeUp');
-assert.equal(loudRes.effectiveSettings.limiter.ceilingDbtp, -3.0);
+assert.equal(loudRes.effectiveSettings.dynamics.makeUpDb, 5.8, 'company_loud adds +1.8 dB EQ/Dynamics loss compensation onto +4.0 dB residual MakeUp');
+assert.equal(loudRes.effectiveSettings.limiter.ceilingDbtp, -3.2);
 
 assert.equal(natRes.effectiveSettings.clipGainDb, 2);
-assert.equal(natRes.effectiveSettings.dynamics.makeUpDb, 2, 'company_natural (-16 LUFS) lowers Compressor MakeUp to +2.0 dB');
+assert.equal(natRes.effectiveSettings.dynamics.makeUpDb, 3.8, 'company_natural (-16 LUFS) lowers Compressor MakeUp to +3.8 dB (+2.0 residual + 1.8 comp)');
 assert.equal(ytRes.effectiveSettings.clipGainDb, 4, 'youtube (-1.0 dBTP) relaxes Audio Gain cap to +4.0 dB');
-assert.equal(ytRes.effectiveSettings.limiter.ceilingDbtp, -1.0);
-assert.equal(lossyCustomRes.effectiveSettings.limiter.ceilingDbtp, -1.0, 'lossy format caps custom 0 dBTP at -1.0 dBTP');
+assert.equal(ytRes.effectiveSettings.limiter.ceilingDbtp, -1.2);
+assert.equal(lossyCustomRes.effectiveSettings.limiter.ceilingDbtp, -1.2, 'lossy format caps custom 0 dBTP at -1.0 dBTP minus 0.2 dB limiter margin');
 
 const bgmNat = buildBgmChain(bgmClash, { platform: PLATFORM_PRESETS.company_natural, duckType: 'vlog' }, voiceClash);
-assert.equal(bgmNat.faderPlan.dialogueFaderDb, -21, 'switching to company_natural (-16 LUFS) recalculates BGM Track Fader (-19 -> -21 dB)');
+assert.equal(bgmNat.faderPlan.dialogueFaderDb, Number((bgmPaired.faderPlan.dialogueFaderDb - 2).toFixed(1)), 'switching to company_natural (-16 LUFS) recalculates BGM Track Fader by -2.0 dB');
 
 // 8. Mandatory plain-language reason rule: effect why, param notes, and skipped skipReason must never be empty
 const cleanVoiceChain = buildVoiceChain(makeTestAnalysis({ kwRms: -14.1, tpDb: -8, lra: 6 }), {
@@ -404,7 +409,11 @@ assert.ok(ultraQuietSpiky.effectiveSettings.dynamics.makeUpDb <= 24, 'MakeUp sta
 // Verify ultra-loud keeps Dynamics MakeUp non-negative
 const ultraLoudChain = buildVoiceChain(extremeCases[2].voice, extremeCases[2].settings);
 assert.ok(ultraLoudChain.effectiveSettings.clipGainDb < 0, 'ultra-loud attenuates via Audio Gain');
-assert.equal(ultraLoudChain.effectiveSettings.dynamics.makeUpDb, 0, 'MakeUp never goes negative');
+assert.equal(ultraLoudChain.effectiveSettings.dynamics.baseMakeUpDb, 0, 'residual MakeUp never goes negative');
+assert.ok(
+  ultraLoudChain.effectiveSettings.dynamics.makeUpDb >= 0 && ultraLoudChain.effectiveSettings.dynamics.makeUpDb <= PR_V26_LIMITS.dynamics.makeUpMaxDb,
+  'calibrated MakeUp remains within PR v26 limits (0-24 dB)'
+);
 
 // Verify DeEsser mode note references Broadband comparison and all 5 DeNoise focus buttons map cleanly
 const focusFixtures = [
@@ -615,7 +624,7 @@ assert.equal(qcBgmRemRes.overall.level, 'fail');
 const bgmPeakRem = qcBgmRemRes.remediation.items.find(i => i.id === 'remedy-peak');
 const bgmLoudRem = qcBgmRemRes.remediation.items.find(i => i.id === 'remedy-loudness');
 assert.ok(bgmPeakRem && bgmPeakRem.effectName.includes('Master 總軌 · Hard Limiter'));
-assert.equal(bgmPeakRem.numericValues.ceilingDbtp, -3.0);
+assert.equal(bgmPeakRem.numericValues.ceilingDbtp, -3.2);
 assert.ok(bgmLoudRem && bgmLoudRem.numericValues.trackFaderDeltaDb === 15.0, 'bgm remediation caps Track Fader delta at +15.0 dB');
 assert.ok(bgmLoudRem.numericValues.audioGainOverflowDb > 0, 'bgm remediation splits excess > +15 dB into Audio Gain overflow');
 
@@ -676,7 +685,7 @@ const calEntry = buildCalibrationEntry(confidentialState, confidentialQcResult, 
   id: 'cal-test-1',
   recordedAt: '2026-12-17T08:00:00.000Z'
 });
-assert.equal(calEntry.appVersion, '0.7.0');
+assert.equal(calEntry.appVersion, '0.7.1');
 assert.equal(calEntry.qcMode, 'mix');
 assert.equal(calEntry.targetLufs, -14);
 assert.equal(calEntry.targetTp, -3.0);
@@ -712,5 +721,127 @@ assert.equal(afterDel.length, 49);
 clearCalibrationLog(mockStorage);
 assert.equal(loadCalibrationLog(mockStorage).length, 0);
 
+// 17. v0.7.1 acoustic formula calibration: 0.2 dB limiter margin, MakeUp/Fader loss compensation, and sourceLufs log
+const calVoiceInput = makeTestAnalysis({
+  kwRms: -22.0,
+  tpDb: -6.0,
+  lra: 12.0,
+  bands: { rumble: 0.1, lowMid: 0.26, presence: 0.02, sibilance: 0.08 }
+});
+const calLoudChain = buildVoiceChain(calVoiceInput, { platform: PLATFORM_PRESETS.company_loud, outFmt: 'pcm' });
+const calYtChain = buildVoiceChain(calVoiceInput, { platform: PLATFORM_PRESETS.youtube, outFmt: 'pcm' });
+const calLoudLimFx = calLoudChain.effects.find(e => e.id === 'limiter');
+const calYtLimFx = calYtChain.effects.find(e => e.id === 'limiter');
+assert.equal(calLoudChain.effectiveSettings.limiter.ceilingDbtp, -3.2, 'v0.7.1 company_loud Hard Limiter reserves 0.2 dB -> -3.2 dB');
+assert.equal(calLoudLimFx.params.find(p => p.name === 'Maximum Amplitude')?.value, '-3.2 dB');
+assert.ok(calLoudLimFx.params.find(p => p.name === 'Maximum Amplitude')?.note.includes('0.2 dB'));
+assert.equal(calYtChain.effectiveSettings.limiter.ceilingDbtp, -1.2, 'v0.7.1 youtube Hard Limiter reserves 0.2 dB -> -1.2 dB');
+assert.equal(calYtLimFx.params.find(p => p.name === 'Maximum Amplitude')?.value, '-1.2 dB');
+
+const calLoudDynFx = calLoudChain.effects.find(e => e.id === 'dynamics');
+assert.ok(calLoudChain.effectiveSettings.dynamics.effectCompDb > 0, 'v0.7.1 computes positive Dynamics/EQ loss compensation');
+assert.ok(
+  calLoudChain.effectiveSettings.dynamics.makeUpDb > calLoudChain.effectiveSettings.dynamics.baseMakeUpDb,
+  'calibrated MakeUp exceeds raw residual when Dynamics and EQ negative cuts are active'
+);
+assert.ok(
+  calLoudChain.effectiveSettings.dynamics.makeUpDb >= 0 && calLoudChain.effectiveSettings.dynamics.makeUpDb <= PR_V26_LIMITS.dynamics.makeUpMaxDb,
+  'calibrated MakeUp stays within PR_V26_LIMITS.dynamics (0-24 dB)'
+);
+assert.ok(calLoudDynFx.params.find(p => p.name === 'MakeUp')?.note.includes('壓縮與 EQ 損耗補償'));
+
+const calBgmInput = makeTestAnalysis({
+  kwRms: -12.0,
+  tpDb: -4.0,
+  lra: 11.5,
+  bands: { rumble: 0.1, bass: 0.2, lowMid: 0.28, mid: 0.24, vocalOverlap: 0.36 }
+});
+const calBgmChain = buildBgmChain(calBgmInput, { platform: PLATFORM_PRESETS.company_loud, duckType: 'vlog' }, calVoiceInput);
+const calBgmRawDialogue = calBgmChain.faderPlan.targetBedLufs - calBgmInput.kwRms;
+assert.ok(calBgmChain.faderPlan.bgmEffectCompDb > 0, 'BGM EQ/Dynamics compensation is positive when EQ/Dynamics active');
+assert.ok(
+  calBgmChain.faderPlan.dialogueFaderDb > calBgmRawDialogue,
+  'BGM Track Fader compensates for EQ and Dynamics loudness loss'
+);
+assert.ok(
+  calBgmChain.effects[0]?.params.some(p => p.note.includes('EQ/動態補償')),
+  'BGM Track Fader reason notes EQ/動態補償'
+);
+
+const calQuietBgmInput = makeTestAnalysis({
+  kwRms: -52.0,
+  tpDb: -18.0,
+  lra: 11.5,
+  bands: { rumble: 0.1, bass: 0.2, lowMid: 0.28, mid: 0.24, vocalOverlap: 0.36 }
+});
+const calQuietBgmChain = buildBgmChain(calQuietBgmInput, { platform: PLATFORM_PRESETS.company_loud, duckType: 'vlog' }, calVoiceInput);
+assert.equal(calQuietBgmChain.faderPlan.dialogueFaderDb, PR_V26_LIMITS.trackFader.maxDb, 'compensated extreme quiet BGM still clamps Track Fader at +15.0 dB');
+assert.ok(calQuietBgmChain.faderPlan.dialogueOverflowDb > 0, 'excess compensated BGM gain overflows to Clip Audio Gain');
+
+const calQcVoiceAnalysis = makeTestAnalysis({ kwRms: -14.2, tpDb: -2.0 });
+const calQcPeakCompany = evaluateDeliveryQc(
+  calQcVoiceAnalysis,
+  { qcMode: 'voice', platform: PLATFORM_PRESETS.company_loud, outFmt: 'pcm', duckType: 'vlog' },
+  { voice: calVoiceInput, bgm: null }
+);
+const calQcPeakCompanyRem = calQcPeakCompany.remediation.items.find(i => i.id === 'remedy-peak');
+assert.equal(calQcPeakCompanyRem?.numericValues.ceilingDbtp, -3.2);
+assert.equal(calQcPeakCompanyRem?.params.find(p => p.name === 'Maximum Amplitude')?.value, '-3.2 dB');
+assert.ok(calQcPeakCompanyRem?.params.find(p => p.name === 'Maximum Amplitude')?.note.includes('0.2 dB'));
+
+const calQcMixAnalysis = makeTestAnalysis({ kwRms: -14.2, tpDb: -0.2 });
+const calQcPeakYt = evaluateDeliveryQc(
+  calQcMixAnalysis,
+  { qcMode: 'mix', platform: PLATFORM_PRESETS.youtube, outFmt: 'pcm', duckType: 'vlog' },
+  { voice: calVoiceInput, bgm: calBgmInput }
+);
+const calQcPeakYtRem = calQcPeakYt.remediation.items.find(i => i.id === 'remedy-peak');
+assert.equal(calQcPeakYtRem?.numericValues.ceilingDbtp, -1.2);
+assert.equal(calQcPeakYtRem?.params.find(p => p.name === 'Maximum Amplitude')?.value, '-1.2 dB');
+
+const calQcBgmAnalysis = makeTestAnalysis({ kwRms: -31.0, tpDb: -6.0 });
+const calQcBgmPass = evaluateDeliveryQc(
+  calQcBgmAnalysis,
+  { qcMode: 'bgm', platform: PLATFORM_PRESETS.company_loud, outFmt: 'pcm', duckType: 'vlog' },
+  { voice: calVoiceInput, bgm: calBgmInput }
+);
+const fakeCalStateWithFiles = {
+  settings: { platform: PLATFORM_PRESETS.company_loud, outFmt: 'pcm', duckType: 'vlog', qcMode: 'voice' },
+  tracks: {
+    voice: { filename: 'secret-take-01.wav', analysis: calVoiceInput },
+    bgm: { filename: 'secret-bgm-track.wav', analysis: calBgmInput },
+    qc: { filename: 'secret-qc-final.wav', analysis: calQcVoiceAnalysis }
+  }
+};
+const entryVoiceSrc = buildCalibrationEntry(fakeCalStateWithFiles, calQcPeakCompany, '測試 voice sourceLufs', { id: 'cal-17-v', recordedAt: '2026-12-18T00:00:00.000Z' });
+const entryBgmSrc = buildCalibrationEntry({
+  ...fakeCalStateWithFiles,
+  settings: { ...fakeCalStateWithFiles.settings, qcMode: 'bgm' },
+  tracks: { ...fakeCalStateWithFiles.tracks, qc: { filename: 'secret-qc-final.wav', analysis: calQcBgmAnalysis } }
+}, calQcBgmPass, '測試 bgm sourceLufs', { id: 'cal-17-b', recordedAt: '2026-12-18T00:01:00.000Z' });
+const entryMixSrc = buildCalibrationEntry({
+  ...fakeCalStateWithFiles,
+  settings: { ...fakeCalStateWithFiles.settings, qcMode: 'mix' },
+  tracks: { ...fakeCalStateWithFiles.tracks, qc: { filename: 'secret-qc-final.wav', analysis: calQcMixAnalysis } }
+}, calQcPeakYt, '測試 mix sourceLufs', { id: 'cal-17-m', recordedAt: '2026-12-18T00:02:00.000Z' });
+const entryNullSrc = buildCalibrationEntry({
+  settings: { platform: PLATFORM_PRESETS.youtube, outFmt: 'pcm', duckType: 'vlog', qcMode: 'mix' },
+  tracks: { qc: { filename: 'secret-qc-final.wav', analysis: calQcMixAnalysis } }
+}, calQcPeakYt, '測試 null sourceLufs', { id: 'cal-17-n', recordedAt: '2026-12-18T00:03:00.000Z' });
+
+assert.equal(entryVoiceSrc.sourceLufs, -22.0);
+assert.equal(entryBgmSrc.sourceLufs, -12.0);
+assert.equal(entryMixSrc.sourceLufs, -22.0);
+assert.equal(entryNullSrc.sourceLufs, null);
+
+const v071Md = formatCalibrationMarkdown([entryVoiceSrc, entryBgmSrc, entryMixSrc, entryNullSrc]);
+const v071Json = serializeCalibrationJson([entryVoiceSrc, entryBgmSrc, entryMixSrc, entryNullSrc]);
+assert.ok(v071Md.includes('原始輸入 LUFS'), 'Markdown calibration table includes 原始輸入 LUFS column');
+assert.ok(v071Md.includes('-22.0 LUFS') && v071Md.includes('-12.0 LUFS') && v071Md.includes('| — |'), 'Markdown calibration rows render -22.0 LUFS, -12.0 LUFS, and — fallback');
+for (const secretName of ['secret-take-01.wav', 'secret-bgm-track.wav', 'secret-qc-final.wav']) {
+  assert.ok(!v071Md.includes(secretName), `Markdown excludes source filename ${secretName}`);
+  assert.ok(!v071Json.includes(secretName), `JSON excludes source filename ${secretName}`);
+}
+
 console.log('Report self-test passed');
-console.log(JSON.stringify({ ok: true, failures: [], checks: 16 }));
+console.log(JSON.stringify({ ok: true, failures: [], checks: 17 }));
