@@ -1736,6 +1736,17 @@ table.qc-compare-table tr:last-child td {
   line-height: 1.55;
 }
 
+.qc-remedy-tip {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 6px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+
 .cal-section {
   margin-top: 34px;
   padding-top: 26px;

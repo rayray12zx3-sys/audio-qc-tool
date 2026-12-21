@@ -358,6 +358,7 @@ export function renderDeliveryQc(elements, qcResult, qcFilename = '') {
               <span class="qc-remedy-target">${escapeHtml(item.target)}</span>
             </div>
             <div class="qc-remedy-why"><strong>原因：</strong>${escapeHtml(item.why)}</div>
+            ${item.tip ? `<div class="qc-remedy-tip"><strong>提醒：</strong>${escapeHtml(item.tip)}</div>` : ''}
             <table class="p">
               <thead><tr><th>PR 補救調整項目</th><th>建議微調值</th><th>白話原因</th></tr></thead>
               <tbody>${paramRows}</tbody>
