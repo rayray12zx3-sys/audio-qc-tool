@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('desktop smoke: v0.7.1 core layout, 3-mode Step 3 QC, calibration log, and zero removed controls', async ({ page }) => {
+test('desktop smoke: v0.7.2 core layout, 3-mode Step 3 QC, calibration log, and zero removed controls', async ({ page }) => {
   const errors = [];
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -13,7 +13,7 @@ test('desktop smoke: v0.7.1 core layout, 3-mode Step 3 QC, calibration log, and 
     await page.setViewportSize(viewport);
     await page.goto('/');
 
-    await expect(page.locator('#versionBadge')).toContainText('v0.7.1');
+    await expect(page.locator('#versionBadge')).toContainText('v0.7.2');
     await expect(page.locator('#mDisp')).toContainText('-3.0 dBTP');
     await expect(page.locator('#drop-voice')).toBeVisible();
     await expect(page.locator('#qcSection')).toBeVisible();
@@ -53,7 +53,7 @@ test('desktop smoke: v0.7.1 core layout, 3-mode Step 3 QC, calibration log, and 
 
   await page.goto('/?preview=both');
   await expect(page.locator('#res-voice')).toHaveClass(/show/);
-  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-3.2 dB');
+  await expect(page.locator('#fx-voice-limiter table.p')).toContainText('-3.3 dB');
   await expect(page.locator('#wf-markers-voice .wf-chip').first()).toBeVisible();
   await page.locator('#tab-bgm').click();
   await expect(page.locator('#res-bgm')).toHaveClass(/show/);

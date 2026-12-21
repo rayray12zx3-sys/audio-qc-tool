@@ -250,7 +250,11 @@ export function diagVoice(a, settings = {}) {
   }
 
   const monoSafe = monoDerivedReliable(a);
-  const noiseReliable = a.noiseFloorReliable !== false;
+  const noiseReliable = a.noiseFloorReliable !== false && a.noiseReliable !== false;
+  const estTotalBoostDb = Math.max(0, round1(tgt - a.kwRms));
+  const projectedNoiseFloor = noiseReliable ? round1(a.noiseFloor + estTotalBoostDb) : a.noiseFloor;
+  const activeLevel = Number.isFinite(a.actRms) ? a.actRms : a.kwRms;
+  const snrDb = noiseReliable ? round1(activeLevel - a.noiseFloor) : 99;
 
   if (monoSafe && !noiseReliable) {
     d.push({
@@ -263,7 +267,16 @@ export function diagVoice(a, settings = {}) {
     d.push({
       title: '背景雜音顯著',
       lvl: ov > 20 ? 'severe' : ov > 10 ? 'mid' : 'light',
-      desc: `估算底噪 ${a.noiseFloor.toFixed(1)} dBFS 高於基準 ${THRESHOLDS.noiseBaseDbfs} dBFS（SNR ≈ ${a.snr.toFixed(1)} dB），建議啟用 Slot 1 DeNoise。`
+      desc: `估算底噪 ${a.noiseFloor.toFixed(1)} dBFS 高於基準 ${THRESHOLDS.noiseBaseDbfs} dBFS（SNR ≈ ${snrDb.toFixed(1)} dB），建議啟用 Slot 1 DeNoise。`
+    });
+  } else if (monoSafe && (projectedNoiseFloor > THRESHOLDS.projectedNoiseWarnDbfs || snrDb < THRESHOLDS.voiceSnrWarnDb)) {
+    const byBoost = projectedNoiseFloor > THRESHOLDS.projectedNoiseWarnDbfs && estTotalBoostDb > 0;
+    d.push({
+      title: byBoost ? '增益後底噪放大風險' : '訊噪比偏低（底噪相對於語音明顯）',
+      lvl: projectedNoiseFloor > SAFE_MODE_CAPS.severeNoiseFloorDbfs ? 'mid' : 'light',
+      desc: byBoost
+        ? `原始底噪約 ${a.noiseFloor.toFixed(1)} dBFS，套用增益 +${estTotalBoostDb.toFixed(1)} dB 後將放大至約 ${projectedNoiseFloor.toFixed(1)} dBFS（SNR ≈ ${snrDb.toFixed(1)} dB），建議於 Slot 1 先降噪。`
+        : `估算訊噪比僅 ${snrDb.toFixed(1)} dB（低於 ${THRESHOLDS.voiceSnrWarnDb} dB，原始底噪 ${a.noiseFloor.toFixed(1)} dBFS），建議於 Slot 1 先降噪。`
     });
   }
 
@@ -407,23 +420,42 @@ export function diagBgm(a, settings = {}, voiceAnalysis = null) {
 export function voiceFlags(a, settings = {}) {
   const platform = settings.platform || PLATFORM_PRESETS[DEFAULT_PLATFORM_KEY];
   const monoSafe = monoDerivedReliable(a);
-  const noiseReliable = a.noiseFloorReliable !== false;
+  const noiseReliable = a.noiseFloorReliable !== false && a.noiseReliable !== false;
   const delta = platform.targetLufs - a.kwRms;
+  const estTotalBoostDb = Math.max(0, round1(delta));
+  const projectedNoiseFloor = noiseReliable ? round1(a.noiseFloor + estTotalBoostDb) : a.noiseFloor;
+  const activeLevel = Number.isFinite(a.actRms) ? a.actRms : a.kwRms;
+  const snrDb = noiseReliable ? round1(activeLevel - a.noiseFloor) : 99;
+  const effectiveNoiseFloor = noiseReliable ? Math.max(a.noiseFloor, projectedNoiseFloor) : a.noiseFloor;
+
   const rumble = monoSafe && a.bands.rumble > THRESHOLDS.rumbleVoiceRatio;
   const muddy = monoSafe && a.bands.lowMid > THRESHOLDS.lowMidVoiceRatio;
   const dull = monoSafe && a.bands.presence < THRESHOLDS.presenceVoiceMinRatio;
   const hiss = monoSafe && a.bands.hiss > THRESHOLDS.hissRatio;
   const sibilance = monoSafe && a.bands.sibilance > THRESHOLDS.sibilanceRatio;
-  const denoiseAmt = (monoSafe && noiseReliable)
-    ? clamp(Math.round(((a.noiseFloor - THRESHOLDS.noiseBaseDbfs) / 30) * 80), 0, SAFE_MODE_CAPS.denoiseMaxPct)
+
+  const denoiseByRaw = a.noiseFloor > THRESHOLDS.noiseBaseDbfs;
+  const denoiseByBoost = projectedNoiseFloor > THRESHOLDS.projectedNoiseWarnDbfs;
+  const denoiseBySnr = snrDb < THRESHOLDS.voiceSnrWarnDb;
+  const denoiseTriggered = monoSafe && noiseReliable && (denoiseByRaw || denoiseByBoost || denoiseBySnr);
+
+  const rawAmt = denoiseTriggered
+    ? Math.round(((effectiveNoiseFloor - THRESHOLDS.noiseBaseDbfs) / 30) * 80)
     : 0;
+  const snrAmt = denoiseTriggered && denoiseBySnr
+    ? Math.round((THRESHOLDS.voiceSnrWarnDb - snrDb) * 1.5 + 10)
+    : 0;
+  const denoiseAmt = denoiseTriggered
+    ? clamp(Math.max(8, rawAmt, snrAmt), PR_V26_LIMITS.denoise.amountMinPct, SAFE_MODE_CAPS.denoiseMaxPct)
+    : 0;
+
   const needsComp = peakToLoudness(a) > THRESHOLDS.plrThresholdDb
     || (monoSafe && a.lra > THRESHOLDS.lraVoiceThresholdDb)
     || Math.abs(delta) >= 1.5
     || a.kwRms > platform.targetLufs;
 
   // Air-shelf three-stage safety gate
-  const airC1 = monoSafe && (!noiseReliable ? true : (a.noiseFloor <= THRESHOLDS.noiseBaseDbfs && a.snr > THRESHOLDS.snrAirMinDb));
+  const airC1 = monoSafe && (!noiseReliable ? true : (effectiveNoiseFloor <= THRESHOLDS.noiseBaseDbfs && snrDb > THRESHOLDS.snrAirMinDb && !denoiseTriggered));
   const airC2 = monoSafe && (a.sfm8k ?? 1) <= THRESHOLDS.sfmAirMax;
   const airC3 = monoSafe && a.bands.sibilance <= THRESHOLDS.sibilanceRatio && (a.pSib ?? 0) <= THRESHOLDS.pSibAirThresholdDbfs;
   const airShelf = monoSafe && noiseReliable && airC1 && airC2 && airC3;
@@ -431,13 +463,13 @@ export function voiceFlags(a, settings = {}) {
   let airBlock = '';
   if (!monoSafe) airBlock = '負相關反相風險高，保持關閉以免誤傷人聲';
   else if (!noiseReliable) airBlock = '缺少純靜音停頓，保持關閉防高頻底噪放大';
-  else if (!airC1) airBlock = '高頻底噪已偏高，保持關閉以免雜訊變明顯';
+  else if (!airC1) airBlock = '高頻底噪或增益後底噪已偏高，保持關閉以免雜訊變明顯';
   else if (!airC2) airBlock = '8kHz 以上偏白噪，保持關閉以免放大嘶聲';
   else if (!airC3) airBlock = '齒音能量已偏重，保持關閉以免咬字更刺耳';
 
   return {
     audiogain: Math.abs(round1(delta)) >= 0.5,
-    denoise: denoiseAmt > 5,
+    denoise: denoiseTriggered,
     deesser: sibilance,
     dynamics: needsComp,
     eq: rumble || muddy || dull || airShelf,
@@ -448,6 +480,13 @@ export function voiceFlags(a, settings = {}) {
     hiss,
     sibilance,
     denoiseAmt,
+    estTotalBoostDb,
+    projectedNoiseFloor,
+    snrDb,
+    effectiveNoiseFloor,
+    denoiseByRaw,
+    denoiseByBoost,
+    denoiseBySnr,
     needsComp,
     delta,
     airShelf,
@@ -564,15 +603,25 @@ export function buildVoiceChain(a, settings = {}) {
     ? clamp(Math.round(flags.denoiseAmt), dnLim.amountMinPct, dnMaxPct)
     : 0;
   const dnCompGain = clamp(Math.round(dnAmt * 0.04), dnLim.gainMinDb, dnLim.gainMaxDb);
-  const dnSevereNoise = flags.denoise && flags.noiseReliable && a.noiseFloor > SAFE_MODE_CAPS.severeNoiseFloorDbfs;
+  const dnSevereNoise = flags.denoise && flags.noiseReliable && flags.effectiveNoiseFloor > SAFE_MODE_CAPS.severeNoiseFloorDbfs;
   const dnWarning = dnSevereNoise
-    ? '此素材底噪過高，傳統 DeNoise 採保守上限（≤ 40%）僅能有限改善，避免傷及人聲自然度；不保證完全消除'
+    ? (!flags.denoiseByRaw && flags.denoiseByBoost
+        ? `套用增益 +${flags.estTotalBoostDb.toFixed(1)} dB 後預估底噪達 ${flags.projectedNoiseFloor.toFixed(1)} dBFS，傳統 DeNoise 採保守上限（≤ 40%）僅能有限改善，避免傷及人聲自然度；不保證完全消除`
+        : '此素材底噪過高，傳統 DeNoise 採保守上限（≤ 40%）僅能有限改善，避免傷及人聲自然度；不保證完全消除')
     : '';
   const dnSkipReason = phaseLimited
     ? '左右聲道負相關低信心，略過 DeNoise 避免抵消人聲'
     : !flags.noiseReliable
     ? '缺少純靜音停頓段，略過 DeNoise 避免誤傷語音字尾'
-    : `底噪 ${a.noiseFloor.toFixed(1)} dBFS 低於門檻，略過 DeNoise 避免傷及氣音`;
+    : `原始底噪 ${a.noiseFloor.toFixed(1)} dBFS（增益後預估 ${flags.projectedNoiseFloor.toFixed(1)} dBFS / SNR ${flags.snrDb.toFixed(1)} dB）皆在安全範圍，略過 DeNoise 避免傷及氣音`;
+
+  const dnWhy = !flags.denoise
+    ? dnSkipReason
+    : flags.denoiseByBoost && flags.estTotalBoostDb > 0
+    ? `原始底噪約 ${a.noiseFloor.toFixed(1)} dBFS，套用增益 +${flags.estTotalBoostDb.toFixed(1)} dB 後將放大至約 ${flags.projectedNoiseFloor.toFixed(1)} dBFS，需於 Slot 1 先降噪（保守設定 ${dnAmt}%）`
+    : !flags.denoiseByRaw && flags.denoiseBySnr
+    ? `實測訊噪比僅 ${flags.snrDb.toFixed(1)} dB（低於 ${THRESHOLDS.voiceSnrWarnDb} dB），底噪相對於語音明顯，需於 Slot 1 先降噪（保守設定 ${dnAmt}%）`
+    : `偵測到停頓段底噪達 ${a.noiseFloor.toFixed(1)} dBFS（高於 ${THRESHOLDS.noiseBaseDbfs} dBFS），需以 DeNoise ${dnAmt}% 保守清理空間雜訊`;
 
   const denoiseFx = {
     id: 'denoise',
@@ -583,14 +632,18 @@ export function buildVoiceChain(a, settings = {}) {
     enabled: flags.denoise,
     status: flags.denoise ? '建議套用' : '已略過',
     confidence: flags.noiseReliable && !phaseLimited ? '中' : '低',
-    why: flags.denoise
-      ? `偵測到停頓段底噪達 ${a.noiseFloor.toFixed(1)} dBFS（高於 -60 dBFS），需以 DeNoise ${dnAmt}% 保守清理空間雜訊`
-      : dnSkipReason,
+    why: dnWhy,
     warning: dnWarning,
     skipReason: flags.denoise ? '' : dnSkipReason,
     params: flags.denoise ? [
       param('Processing Focus', dnFocus, '依底噪頻譜集中位置點選 PR 介面對應圖示按鈕'),
-      param('Amount', `${dnAmt}%`, '依底噪超標幅度推算並採安全上限（≤ 40%），避免出金屬機械音'),
+      param(
+        'Amount',
+        `${dnAmt}%`,
+        flags.denoiseByBoost
+          ? '依增益後預估底噪推算並採安全上限（≤ 40%），避免出金屬機械音'
+          : '依底噪與 SNR 推算並採安全上限（≤ 40%），避免出金屬機械音'
+      ),
       param('Output Noise Only', 'False', '僅供試聽濾除雜訊使用，正式輸出務必關閉'),
       param('Gain', `+${dnCompGain} dB`, '補償適度降噪後造成的輕微人聲響度衰減')
     ] : [],
@@ -688,7 +741,7 @@ export function buildVoiceChain(a, settings = {}) {
   const effLra = phaseLimited ? 12 : a.lra;
   const effSilent = phaseLimited ? 0.2 : clamp(a.silentRatio ?? 0.2, 0, 0.6);
 
-  const thrDefault = clamp(Math.round((a.kwRms + clipGainDb) - 3), dynLim.thresholdMinDb, dynLim.thresholdMaxDb);
+  const thrDefault = round1(clamp((a.kwRms + clipGainDb) + 1.0, dynLim.thresholdMinDb, dynLim.thresholdMaxDb));
   const ratioSafeMax = Math.min(SAFE_MODE_CAPS.voiceDynamicsRatioMax, dynLim.ratioMax);
   const ratioDefault = round1(clamp(1.8 + plrExcess * 0.14 + lraExcess * 0.06, dynLim.ratioMin, ratioSafeMax));
   const attackMsDefault = round1(clamp(10 - Math.max(0, plrVal - 12) * 0.35, 3, dynLim.attackMaxMs));
@@ -700,18 +753,22 @@ export function buildVoiceChain(a, settings = {}) {
         .reduce((sum, g) => sum + Math.abs(g), 0)
     : 0;
   const voiceHpEnabled = eqEnabled && hpFreqDefault >= 30;
-  const dynGrCompDb = flags.dynamics ? round1(clamp((1 - 1 / ratioDefault) * 4.0, 0, 2.8)) : 0;
+  const dynGrCompDb = flags.dynamics ? round1(clamp((1 - 1 / ratioDefault) * 5.0, 0, 3.5)) : 0;
   const eqCutCompDb = flags.dynamics ? round1(clamp(voiceEqNegativeCutSum * 0.25 + (voiceHpEnabled ? 0.4 : 0), 0, 1.5)) : 0;
   const effectCompDb = flags.dynamics ? round1(dynGrCompDb + eqCutCompDb) : 0;
   const baseMakeUpDb = Math.max(0, round1(gainSplit.rawDelta - clipGainDb));
-  const mkDefault = flags.dynamics
-    ? round1(clamp(baseMakeUpDb + effectCompDb, dynLim.makeUpMinDb, dynLim.makeUpMaxDb))
-    : round1(clamp(residual, dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
+  const rawMakeUpNeeded = flags.dynamics ? round1(baseMakeUpDb + effectCompDb) : round1(residual);
+  const mkDefault = round1(clamp(rawMakeUpNeeded, dynLim.makeUpMinDb, dynLim.makeUpMaxDb));
+  const makeUpOverflowDb = flags.dynamics && rawMakeUpNeeded > dynLim.makeUpMaxDb
+    ? round1(rawMakeUpNeeded - dynLim.makeUpMaxDb)
+    : 0;
 
   const allowAutoGate = !phaseLimited && flags.noiseReliable && a.noiseFloor > THRESHOLDS.autoGateNoiseFloorDbfs;
   const gateThr = clamp(Math.round(a.noiseFloor + 6), dynLim.thresholdMinDb, dynLim.thresholdMaxDb);
   const dynSkipReason = `實測 PLR ${plrVal.toFixed(1)} dB 與句間起伏皆在舒適範圍，略過 Dynamics 保留自然表情`;
-  const mkNote = effectCompDb > 0
+  const mkNote = makeUpOverflowDb > 0
+    ? `已達 PR MakeUp 上限 +24.0 dB（含壓縮與 EQ 損耗補償 +${effectCompDb.toFixed(1)} dB），剩餘缺口交由 Slot 5 Input Boost 保守補足`
+    : effectCompDb > 0
     ? (baseMakeUpDb > 0.05
         ? `補足前置受限 +${baseMakeUpDb.toFixed(1)} dB，並含壓縮與 EQ 損耗補償 +${effectCompDb.toFixed(1)} dB`
         : `含壓縮與 EQ 損耗補償 +${effectCompDb.toFixed(1)} dB，避免壓縮與濾波使人聲偏低`)
@@ -732,7 +789,7 @@ export function buildVoiceChain(a, settings = {}) {
     skipReason: flags.dynamics ? '' : dynSkipReason,
     params: flags.dynamics ? [
       param('Compressor', '勾選啟用（On）', '務必勾選 Compressor 區塊才能啟動動態壓縮'),
-      param('Threshold', `${thrDefault} dB`, '依前置增益後電平推算，只壓抑過大聲的字句'),
+      param('Threshold', `${thrDefault.toFixed(1)} dB`, '依前置增益後電平 +1.0 dB 推算，避免峰值偵測過度壓扁 LRA'),
       param('Ratio', `${ratioDefault.toFixed(1)}:1`, '依 PLR 與 LRA 推算並採安全上限（≤ 4.0:1），避免壓出抽吸感'),
       param('Attack', `${attackMsDefault.toFixed(1)} ms`, '對齊 PR 上限 10 ms 內映射，收斂突波不傷字頭'),
       param('Release', `${releaseMsDefault} ms`, '依停頓密度與動態推算，避免句尾出現抽吸感'),
@@ -746,7 +803,7 @@ export function buildVoiceChain(a, settings = {}) {
     steps: flags.dynamics ? [
       'Audio Track Mixer → Track 1 Slot 3 掛載 Amplitude and Compression → Dynamics',
       `確認只勾選「Compressor」（${allowAutoGate ? '並勾選 AutoGate' : 'AutoGate 保持不勾選'}）`,
-      `依序輸入 Threshold ${thrDefault} dB / Ratio ${ratioDefault.toFixed(1)} / Attack ${attackMsDefault.toFixed(1)} ms / Release ${releaseMsDefault} ms / MakeUp +${mkDefault.toFixed(1)} dB`
+      `依序輸入 Threshold ${thrDefault.toFixed(1)} dB / Ratio ${ratioDefault.toFixed(1)} / Attack ${attackMsDefault.toFixed(1)} ms / Release ${releaseMsDefault} ms / MakeUp +${mkDefault.toFixed(1)} dB`
     ] : []
   };
 
@@ -815,10 +872,11 @@ export function buildVoiceChain(a, settings = {}) {
     ] : []
   };
 
-  // Slot 5 · Hard Limiter (PR v26 bounds + 0.2 dB inter-sample safety margin)
-  const limMarginDb = THRESHOLDS.limiterInterSampleMarginDb ?? 0.2;
+  // Slot 5 · Hard Limiter (PR v26 bounds + 0.3 dB inter-sample safety margin + MakeUp overflow Input Boost <= 4.0 dB)
+  const limMarginDb = THRESHOLDS.limiterInterSampleMarginDb ?? 0.3;
   const limMaxAmpDb = round1(clamp(effTp - limMarginDb, limLim.maxAmpMinDb, limLim.maxAmpMaxDb));
-  const limInputBoostDb = round1(clamp(0, limLim.inputBoostMinDb, limLim.inputBoostMaxDb));
+  const limInputBoostRaw = makeUpOverflowDb > 0 ? Math.min(makeUpOverflowDb, 4.0) : 0;
+  const limInputBoostDb = round1(clamp(limInputBoostRaw, limLim.inputBoostMinDb, limLim.inputBoostMaxDb));
   const limLookAheadMs = clamp(7, limLim.lookAheadMinMs, limLim.lookAheadMaxMs);
   const limReleaseMs = clamp(100, limLim.releaseMinMs, limLim.releaseMaxMs);
 
@@ -839,14 +897,20 @@ export function buildVoiceChain(a, settings = {}) {
         `${limMaxAmpDb.toFixed(1)} dB`,
         `依目標 ${effTp.toFixed(1)} dBTP 再預留 ${limMarginDb.toFixed(1)} dB 避免 PR 限幅器漏掉樣本間峰值`
       ),
-      param('Input Boost', `${limInputBoostDb.toFixed(1)} dB`, '電平已由前置與壓縮補足，此處不額外重複推高'),
+      param(
+        'Input Boost',
+        limInputBoostDb > 0 ? `+${limInputBoostDb.toFixed(1)} dB` : `${limInputBoostDb.toFixed(1)} dB`,
+        limInputBoostDb > 0
+          ? `Slot 3 MakeUp 已頂 24.0 dB 上限，由此處保守補足剩餘 +${limInputBoostDb.toFixed(1)} dB（上限 4.0 dB）`
+          : '電平已由前置與壓縮補足，此處不額外重複推高'
+      ),
       param('Look-Ahead Time', `${limLookAheadMs} ms`, '提前 7ms 預讀瞬態波峰，減少硬削波產生之失真'),
       param('Release Time', `${limReleaseMs} ms`, '平緩恢復限幅增益，避免人聲出現明顯抽吸感'),
       param('Link Channels', a.ch > 1 ? 'True' : 'False', a.ch > 1 ? '立體聲雙軌連動限幅，維持左右聲像平衡不斷裂' : '單聲道素材無需跨聲道連動，保持 False 即可')
     ],
     steps: [
       'Audio Track Mixer → Track 1 Slot 5 掛載 Amplitude and Compression → Hard Limiter',
-      `將 Maximum Amplitude 鎖定為 ${limMaxAmpDb.toFixed(1)} dB（已含 ${limMarginDb.toFixed(1)} dB 樣本間緩衝），Input Boost 維持 ${limInputBoostDb.toFixed(1)} dB`,
+      `將 Maximum Amplitude 鎖定為 ${limMaxAmpDb.toFixed(1)} dB（已含 ${limMarginDb.toFixed(1)} dB 樣本間緩衝），Input Boost 設為 ${limInputBoostDb > 0 ? `+${limInputBoostDb.toFixed(1)}` : limInputBoostDb.toFixed(1)} dB`,
       `Look-Ahead Time 設 ${limLookAheadMs} ms、Release Time 設 ${limReleaseMs} ms、Link Channels 設 ${a.ch > 1 ? 'True' : 'False'}`
     ]
   };
@@ -866,7 +930,16 @@ export function buildVoiceChain(a, settings = {}) {
       gainCapped,
       prioritizedAudioGain,
       residualGainDb: mkDefault,
-      denoise: { enabled: denoiseFx.enabled, amountPct: dnAmt, gainDb: dnCompGain, focus: dnFocus },
+      denoise: {
+        enabled: denoiseFx.enabled,
+        amountPct: dnAmt,
+        gainDb: dnCompGain,
+        focus: dnFocus,
+        projectedNoiseFloor: flags.projectedNoiseFloor,
+        snrDb: flags.snrDb,
+        effectiveNoiseFloor: flags.effectiveNoiseFloor,
+        estTotalBoostDb: flags.estTotalBoostDb
+      },
       deesser: { enabled: deesserFx.enabled, mode: deMode, freqHz: deFreqHz, bandwidthHz: deBwHz, thresholdDb: deThrDefault },
       dynamics: {
         enabled: dynamicsFx.enabled,
@@ -878,7 +951,8 @@ export function buildVoiceChain(a, settings = {}) {
         baseMakeUpDb,
         dynGrCompDb,
         eqCutCompDb,
-        effectCompDb
+        effectCompDb,
+        makeUpOverflowDb
       },
       eq: {
         enabled: eqFx.enabled,
@@ -1288,11 +1362,16 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
   const targetLufs = qcMode === 'bgm' ? round1(programTargetLufs + attMid) : programTargetLufs;
   const targetTp = getEffectiveTp(platform, outFmt);
 
-  // Light 1: True Peak ceiling (reserve 0.2 dB inter-sample margin on Hard Limiter guidance)
-  const limMarginDb = THRESHOLDS.limiterInterSampleMarginDb ?? 0.2;
+  // Light 1: True Peak ceiling (reserve 0.3 dB inter-sample margin on Hard Limiter guidance)
+  const limMarginDb = THRESHOLDS.limiterInterSampleMarginDb ?? 0.3;
   const limLim = PR_V26_LIMITS.hardLimiter;
   const recLimAmp = round1(clamp(targetTp - limMarginDb, limLim.maxAmpMinDb, limLim.maxAmpMaxDb));
   const tpOver = round2((qcAnalysis.tpDb ?? -96) - targetTp);
+  const isMinorPeakOver = tpOver > 0 && tpOver <= 0.5;
+  const extraStepDownDb = isMinorPeakOver ? round1(Math.max(0.3, tpOver + 0.2)) : 0;
+  const steppedLimAmp = isMinorPeakOver
+    ? round1(clamp(recLimAmp - extraStepDownDb, limLim.maxAmpMinDb, limLim.maxAmpMaxDb))
+    : recLimAmp;
   let peakLight;
   if (tpOver <= 0) {
     peakLight = {
@@ -1303,8 +1382,7 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
       valueText: `${qcAnalysis.tpDb.toFixed(1)} dBTP`,
       detail: `符合目標上限 ${targetTp.toFixed(1)} dBTP（餘裕 ${Math.abs(tpOver).toFixed(1)} dB），無跨樣本爆音風險。`
     };
-  } else if (tpOver <= 0.5) {
-    const cutDb = Math.max(0.1, round1(tpOver + limMarginDb));
+  } else if (isMinorPeakOver) {
     peakLight = {
       id: 'peak',
       title: '峰值防線（True Peak）',
@@ -1312,8 +1390,8 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
       badge: '警戒',
       valueText: `${qcAnalysis.tpDb.toFixed(1)} dBTP`,
       detail: qcMode === 'mix'
-        ? `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議於 Master 總軌掛載 Hard Limiter（Maximum Amplitude ${recLimAmp.toFixed(1)} dB，已預留 ${limMarginDb.toFixed(1)} dB 避免 PR 限幅器漏掉樣本間峰值）。`
-        : `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP），建議將 Hard Limiter Maximum Amplitude 設為 ${recLimAmp.toFixed(1)} dB（或再降 ${cutDb.toFixed(1)} dB 預留樣本間緩衝）。`
+        ? `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP）。若未掛載，請於 Master 總軌掛載 Hard Limiter（Maximum Amplitude ${recLimAmp.toFixed(1)} dB，已預留 ${limMarginDb.toFixed(1)} dB 樣本間緩衝）；若該軌已設過 ${recLimAmp.toFixed(1)} dB 仍微幅超標，請從目前 Maximum Amplitude 再往下拉低 ${extraStepDownDb.toFixed(1)} dB（例如改為 ${steppedLimAmp.toFixed(1)} dB），不要重複填入相同數值。`
+        : `微幅超出上限 +${tpOver.toFixed(2)} dB（目標 ${targetTp.toFixed(1)} dBTP）。請確認已設 Hard Limiter（${recLimAmp.toFixed(1)} dB）；若該軌已設過 ${recLimAmp.toFixed(1)} dB 仍微幅超標，請從目前 Maximum Amplitude 再往下拉低 ${extraStepDownDb.toFixed(1)} dB（例如改為 ${steppedLimAmp.toFixed(1)} dB），不要重複填入相同數值。`
     };
   } else {
     const cutDb = round1(tpOver + limMarginDb);
@@ -1396,7 +1474,7 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
       level: 'warn',
       badge: '過度壓扁',
       valueText: `${lraVal.toFixed(1)} LU`,
-      detail: `成品 LRA 僅 ${lraVal.toFixed(1)} LU（< 3 LU）且峰值緊貼天花板 ${targetTp.toFixed(1)} dBTP，可能有過度壓縮或限幅吃重感，建議放寬 Dynamics Ratio 與 Threshold。`
+      detail: `成品 LRA 僅 ${lraVal.toFixed(1)} LU（< 3 LU）且峰值緊貼天花板 ${targetTp.toFixed(1)} dBTP，可能有壓縮吃重感；請從目前設定相對放寬 Ratio（-0.5:1）與 Threshold（+3.0 dB）。若原本語氣就平穩且 3 秒試聽聽感自然，黃燈可直接交片，不必反覆重調。`
     };
   } else {
     dynamicsLight = {
@@ -1429,23 +1507,36 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
     const limLook = clamp(7, limLim.lookAheadMinMs, limLim.lookAheadMaxMs);
     const limRel = clamp(100, limLim.releaseMinMs, limLim.releaseMaxMs);
     const linkVal = (qcAnalysis.ch ?? 2) > 1 ? 'True' : 'False';
+    const peakParams = [
+      param('Maximum Amplitude', `${limAmp.toFixed(1)} dB`, `依目標 ${targetTp.toFixed(1)} dBTP 預留 ${limMarginDb.toFixed(1)} dB 避免 PR 限幅器漏掉樣本間峰值，消除 +${tpOver.toFixed(2)} dB 超標風險`),
+      ...(isMinorPeakOver ? [
+        param(
+          `若已設過 ${limAmp.toFixed(1)} dB（相對下調）`,
+          `再往下拉低 -${extraStepDownDb.toFixed(1)} dB（例如 ${steppedLimAmp.toFixed(1)} dB）`,
+          '勿重複填入相同數值；直接從目前 Maximum Amplitude 刻度往下退讓'
+        )
+      ] : []),
+      param('Input Boost', `${limBoost.toFixed(1)} dB`, '僅做峰值削波防護，維持 0.0 dB 不再推升總量'),
+      param('Look-Ahead Time', `${limLook} ms`, '符合 PR v26 5–20 ms 區間，預讀瞬態波峰減低失真'),
+      param('Release Time', `${limRel} ms`, '符合 PR v26 40–200 ms 區間，避免總軌限幅抽吸'),
+      param('Link Channels', linkVal, linkVal === 'True' ? '立體聲雙軌連動限幅，維持左右平衡' : '單聲道維持 False')
+    ];
+    const peakTip = isMinorPeakOver
+      ? `若該軌已設過 ${limAmp.toFixed(1)} dB 仍微幅超標，請從目前 Maximum Amplitude 再往下拉低 ${extraStepDownDb.toFixed(1)} dB（例如改為 ${steppedLimAmp.toFixed(1)} dB），不要重複填入相同數值。`
+      : '';
     remediationItems.push({
       id: 'remedy-peak',
       severity: peakLight.level,
       target: 'PR Master 總軌（Mix Track）',
       effectName: 'Master 總軌 · Hard Limiter（立即壓住超標峰值）',
       why: `實測 True Peak ${qcAnalysis.tpDb.toFixed(1)} dBTP 超出目標上限 +${tpOver.toFixed(2)} dB（上限 ${targetTp.toFixed(1)} dBTP），請在 Master 總軌最後一槽掛載 Hard Limiter，並預留 ${limMarginDb.toFixed(1)} dB 避免 PR 限幅器漏掉樣本間峰值。`,
-      params: [
-        param('Maximum Amplitude', `${limAmp.toFixed(1)} dB`, `依目標 ${targetTp.toFixed(1)} dBTP 預留 ${limMarginDb.toFixed(1)} dB 避免 PR 限幅器漏掉樣本間峰值，消除 +${tpOver.toFixed(2)} dB 超標風險`),
-        param('Input Boost', `${limBoost.toFixed(1)} dB`, '僅做峰值削波防護，維持 0.0 dB 不再推升總量'),
-        param('Look-Ahead Time', `${limLook} ms`, '符合 PR v26 5–20 ms 區間，預讀瞬態波峰減低失真'),
-        param('Release Time', `${limRel} ms`, '符合 PR v26 40–200 ms 區間，避免總軌限幅抽吸'),
-        param('Link Channels', linkVal, linkVal === 'True' ? '立體聲雙軌連動限幅，維持左右平衡' : '單聲道維持 False')
-      ],
+      tip: peakTip,
+      params: peakParams,
       numericValues: {
         ceilingDbtp: limAmp,
         targetTpDbtp: targetTp,
         marginDb: limMarginDb,
+        ...(isMinorPeakOver ? { extraStepDownDb, steppedCeilingDbtp: steppedLimAmp } : {}),
         inputBoostDb: limBoost,
         lookAheadMs: limLook,
         releaseMs: limRel,
@@ -1598,20 +1689,25 @@ export function evaluateDeliveryQc(qcAnalysis, settings = {}, refs = null) {
         });
       }
     } else {
-      const relaxedRatio = round1(clamp(2.2, dynLim.ratioMin, dynLim.ratioMax));
+      const ratioStepDown = 0.5;
+      const minRelaxedRatio = 1.5;
       const thrShiftDb = 3.0;
+      const lraTip = '若原本語氣就平穩且 3 秒試聽聽感自然，黃燈可直接交片，不必反覆重調；若要重調請採相對放寬，勿重複填入相同數值。';
       remediationItems.push({
         id: 'remedy-dynamics',
         severity: 'warn',
         target: 'Track 1 Slot 3（Dynamics）',
-        effectName: '放寬 Track 1 Dynamics 壓縮強度（解救過度壓扁）',
-        why: `成品 LRA 僅 ${lraVal.toFixed(1)} LU 且峰值緊貼天花板，人聲動態過扁易產生抽吸壓迫感。`,
+        effectName: '放寬 Track 1 Dynamics 壓縮強度（相對退讓，解救過度壓扁）',
+        why: `成品 LRA 僅 ${lraVal.toFixed(1)} LU 且峰值緊貼天花板，人聲動態過扁易產生壓迫感；請以目前 PR 刻度相對退讓，避免重複填入相同數值。`,
+        tip: lraTip,
         params: [
-          param('Ratio', `${relaxedRatio.toFixed(1)}:1`, '下調壓縮比以恢復句間呼吸與自然重音起伏'),
-          param('Threshold', `現值調高 +${thrShiftDb.toFixed(1)} dB`, '將門檻往上調 3 dB，只壓最尖銳的字句')
+          param('Ratio（相對下調）', `從目前設定往下放寬 -${ratioStepDown.toFixed(1)}:1（最低 ${minRelaxedRatio.toFixed(1)}:1）`, '若目前已接近或低於 1.8:1，則改為停用 Compressor 或僅保留輕微壓縮'),
+          param('Threshold（相對調高）', `從目前刻度往上調高 +${thrShiftDb.toFixed(1)} dB`, '將門檻往上再退 3 dB，只壓最尖銳的字句並恢復呼吸感'),
+          param('停止條件（聽感確認）', '3 秒試聽自然即可直接交片', '若原本語氣就平穩且 3 秒試聽聽感自然，黃燈可直接交片，不必反覆重調')
         ],
         numericValues: {
-          ratio: relaxedRatio,
+          ratioStepDown,
+          minRelaxedRatio,
           thresholdRaiseDb: thrShiftDb
         }
       });
@@ -2033,6 +2129,7 @@ export function formatReportText(state) {
     t += `PR 即時補救建議：${q.remediation.summary}\n`;
     q.remediation.items.forEach(item => {
       t += `■ ${item.effectName}\n  原因：${item.why}\n`;
+      if (item.tip) t += `  提醒：${item.tip}\n`;
       item.params.forEach(p => { t += `  - ${p.name}: ${p.value}（${p.note}）\n`; });
     });
     if (q.comparison) {

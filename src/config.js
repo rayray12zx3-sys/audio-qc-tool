@@ -1,5 +1,5 @@
-export const APP_VERSION = '0.7.1';
-export const APP_UPDATED_AT = '2026-12-18';
+export const APP_VERSION = '0.7.2';
+export const APP_UPDATED_AT = '2026-12-21';
 
 export const PR_V26_LIMITS = {
   audioGain: { minDb: -96, maxDb: 96 },
@@ -79,8 +79,10 @@ export const THRESHOLDS = {
   noiseBaseDbfs: -60,
   pauseSeparationDb: 12,
   pauseContinuousFloorDbfs: -45,
+  projectedNoiseWarnDbfs: -50,
+  voiceSnrWarnDb: 34,
   peakSafetyMarginDb: 1.0,
-  limiterInterSampleMarginDb: 0.2,
+  limiterInterSampleMarginDb: 0.3,
   targetToleranceDb: 1.0,
   loudnessSevereDiffDb: 8.0,
   loudnessHighSevereDiffDb: 6.0,

@@ -2,6 +2,16 @@
 
 Compact record of project iterations. Keep entries factual and short.
 
+## 2026-12-21
+
+### Calibrate boosted-noise DeNoise/SNR, Dynamics threshold, 0.3 dB limiter margin, and relative QC remediation (v0.7.2)
+- Bumped `APP_VERSION` (`2026-12-21`) and `package.json` to `0.7.2` on branch `feat/v0.7.2-denoise-snr-and-dynamics-calibration` (branched from `origin/main` `d50b68a` / PR #24).
+- Added `THRESHOLDS.projectedNoiseWarnDbfs = -50`, `THRESHOLDS.voiceSnrWarnDb = 34`, and raised `THRESHOLDS.limiterInterSampleMarginDb` from `0.2` to `0.3` in `src/config.js`.
+- Updated `voiceFlags`, `diagVoice`, and `buildVoiceChain` in `src/rules/engine.js` to evaluate `estTotalBoostDb`, `projectedNoiseFloor`, `snrDb`, and `effectiveNoiseFloor`; triggers Slot 1 `DeNoise` (capped at `<= 40%`, conservative warning when effective noise `> -42 dBFS`, zero black-box AI recommendations) for boosted-noise or low-SNR recordings with explicit raw-to-projected plain-language explanation.
+- Raised Voice `Dynamics Threshold` baseline from `postGain - 3` to `postGain + 1.0 dB`, recalibrated `dynGrCompDb = round1(clamp((1 - 1 / ratio) * 5.0, 0, 3.5))`, and routed any `MakeUp > 24.0 dB` overflow conservatively (`<= 4.0 dB`) into Slot 5 `Hard Limiter Input Boost` (`0.0 dB` otherwise).
+- Converted Step 3 over-squashed LRA remediation to relative back-off (`Ratio -0.5:1` min `1.5:1`, `Threshold +3.0 dB`) with listening stop condition, and added relative step-down guidance (`max(0.3, overshoot + 0.2) dB`) for minor True Peak overshoots (`<= 0.5 dB`); rendered `item.tip` via `.qc-remedy-tip` in `src/ui/renderers.js` / `styles.css` and exported it in `formatReportText`.
+- Updated `scripts/report-self-test.mjs` (`18` check groups including Check 18), `tests/app.spec.mjs`, and `tests/desktop-smoke.spec.mjs`; verified `! rg -n '0\.7\.1' tests/ scripts/ src/ index.html package.json`, `npm run build`, `npm run lint`, `npm run test:dsp` (`16` fixtures), `npm run test:report` (`18` checks), and Python Playwright 3-browser smoke (`chromium`/`firefox`/`webkit`) + Chromium E2E (`verify_v050.py`).
+
 ## 2026-12-18
 
 ### Calibrate Hard Limiter inter-sample margin, MakeUp/Track Fader loss compensation, and calibration sourceLufs (v0.7.1)
